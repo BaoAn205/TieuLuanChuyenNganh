@@ -1,41 +1,131 @@
-﻿# Backend Integration and Tamper Demo
+# Backend, Firestore và triển khai
 
-## Run the integration tests
+Backend hiện dùng FastAPI và Firebase Admin SDK. Khi chạy theo cấu hình mặc định, dữ liệu ứng dụng được lưu trong **Firebase Cloud Firestore**; không cần PostgreSQL hoặc SQLite cho môi trường triển khai thông thường.
 
-The integration suite uses a temporary SQLite database and a local Ganache chain. The test fixture explicitly selects SQLite, so these tests do not access the Firestore project or change `database.db`.
+Dockerfile chạy `uvicorn app.main:app`. `app.main` là entrypoint cần dùng để chạy/deploy backend hiện tại. SQLite code được giữ lại để integration tests dùng database tạm; không bật `DATABASE_BACKEND=sqlite` cho hệ thống Firestore đang triển khai.
 
-From this directory:
+## Firestore và quyền truy cập
+
+Các collection chính:
+
+| Collection | Dữ liệu |
+| --- | --- |
+| `users` | Hồ sơ, role, địa chỉ ví và password hash của app session hiện tại |
+| `sessions` | Bearer session do backend cấp; hết hạn sau 8 giờ |
+| `accounts` | Tài khoản và số dư mô phỏng |
+| `transactions` | Giao dịch chuyển tiền mô phỏng |
+| `audit_events` | Audit Event, SHA-256, trạng thái và thông tin giao dịch blockchain |
+| `system/counters` | Bộ đếm ID cho audit event và transaction |
+| `transfer_requests` | Khóa idempotency và kết quả request chuyển tiền |
+
+Firestore security rules trong `firestore.rules` từ chối truy cập client trực tiếp. API backend sử dụng Firebase Admin SDK; vì vậy service-account credential phải được bảo vệ như secret.
+
+### Đăng nhập đang dùng
+
+Entry point `app.main` xác thực user ID/mật khẩu trên API, lưu mật khẩu dạng PBKDF2-SHA256 hash trong profile Firestore và cấp bearer session token. Khi blockchain được bật, API còn đối chiếu ví được gán với role trên contract.
+
+Repository có `firebase_main.py` và các Firebase Auth helper, nhưng Dockerfile hiện không khởi chạy `firebase_main:app`; frontend đang gọi `/api/login` với user ID, password và wallet. Không cấu hình hoặc mô tả Firebase Auth là luồng đăng nhập đang chạy nếu chưa chuyển entrypoint và frontend sang luồng đó.
+
+## Cấu hình local
+
+Yêu cầu Python 3.13+ và Firebase project có bật Cloud Firestore. Dùng Firebase service-account JSON hoặc Application Default Credentials phù hợp. Không commit credential JSON.
 
 ```powershell
-.\.venv-firestore\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv-firestore\Scripts\python.exe -m pytest -v tests\test_integration.py
-```
+cd BlockChain-Access-Audit\backend
+py -3.13 -m venv .venv-firestore
+.\.venv-firestore\Scripts\python.exe -m pip install -r requirements.txt
 
-The tests require Node.js/npm and the blockchain module's installed npm dependencies.
-
-## Firestore backend
-
-The application defaults to Cloud Firestore. It does not create users or accounts at startup. Create the initial administrator record in Firestore; administrators can create customer users and accounts from the Admin workspace. Customer passwords are hashed by the API before storage, and the API grants their on-chain role when blockchain mode is enabled. In the PowerShell window used to start FastAPI, set the Admin SDK credential path and Firebase project ID:
-
-```powershell
 $env:GOOGLE_APPLICATION_CREDENTIALS = "C:\path\to\firebase-service-account.json"
-$env:GOOGLE_CLOUD_PROJECT = "your-firebase-project-id"
-```
+$env:GOOGLE_CLOUD_PROJECT = "tieuluanchuyennganh-551bf"
+$env:BLOCKCHAIN_ENABLED = "true"
+$env:BLOCKCHAIN_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com"
+$env:BLOCKCHAIN_CONTRACT_ADDRESS = "0xFf01dc0882f66fdb510b78f713460daE88Dd4b07"
+$env:BLOCKCHAIN_PRIVATE_KEY = "<backend signer private key>"
 
-Then start the API:
-
-```powershell
 .\.venv-firestore\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Keep the service-account JSON outside the Git repository and never put it in frontend files. The backend uses Firebase Admin SDK, so Firestore security rules do not authenticate these server-side requests; protect the service-account key.
+`GOOGLE_CLOUD_PROJECT` cũng có thể được đặt bằng `FIREBASE_PROJECT_ID`. `GOOGLE_APPLICATION_CREDENTIALS` phải là đường dẫn file mà process backend có thể đọc được.
 
-## Demonstrate audit tampering
+Local health check: `http://127.0.0.1:8000/health`; FastAPI OpenAPI UI: `http://127.0.0.1:8000/docs`.
 
-Use a demo event ID displayed in the Audit Dashboard. This deliberately changes a record in Cloud Firestore without updating its hash:
+## Biến môi trường khi deploy
+
+Ảnh cấu hình cho thấy các biến sau trong service Railway. Đặt chúng trong trang quản lý secrets/environment của backend, không trong frontend:
+
+| Biến | Giá trị / mục đích |
+| --- | --- |
+| `BLOCKCHAIN_ENABLED` | `true` |
+| `BLOCKCHAIN_RPC_URL` | Sepolia RPC, ví dụ `https://ethereum-sepolia-rpc.publicnode.com` |
+| `BLOCKCHAIN_CONTRACT_ADDRESS` | Contract Sepolia `0xFf01dc0882f66fdb510b78f713460daE88Dd4b07` |
+| `BLOCKCHAIN_PRIVATE_KEY` | Private key backend signer; giữ bí mật |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Path tới service-account JSON được mount bằng secret file |
+| `GOOGLE_CLOUD_PROJECT` | `tieuluanchuyennganh-551bf` |
+| `CORS_ORIGINS` | Các origin được phép gọi API, phân cách bằng dấu phẩy |
+| `PORT` | Port do hosting platform cấp; Dockerfile đọc biến này |
+
+Nếu dùng Railway secret file, cấu hình `GOOGLE_APPLICATION_CREDENTIALS` thành path mount của file. Không dán nội dung service-account JSON vào Git, README, ticket hay frontend. Không dùng private key có tài sản thật làm backend signer.
+
+### Đồng bộ URL API và CORS
+
+Frontend lấy API URL từ `frontend/js/config.js`. Giá trị hiện tại là:
+
+```text
+https://tieuluanchuyennganh-yyri.onrender.com
+```
+
+Ảnh Railway chỉ thể hiện environment variables, không cho biết public domain của API. Nếu Railway mới là backend đang hoạt động, cập nhật `API_BASE_URL` thành domain public Railway rồi deploy lại Firebase Hosting. Đặt `CORS_ORIGINS` chứa ít nhất các domain Firebase Hosting:
+
+```text
+https://tieuluanchuyennganh-551bf.web.app,https://tieuluanchuyennganh-551bf.firebaseapp.com
+```
+
+Khi phát triển bằng Live Server, thêm `http://127.0.0.1:5500` và `http://localhost:5500`. CORS origin phải khớp chính xác scheme/host/port của frontend.
+
+## Khởi tạo tài khoản ADMIN
+
+Backend không tự tạo tài khoản ADMIN. Tạo `users/{user_id}` trong Firestore với các trường tương ứng:
+
+```json
+{
+  "user_id": "admin-001",
+  "full_name": "System Administrator",
+  "role": "ADMIN",
+  "password": "<PBKDF2-SHA256 hash>",
+  "wallet_address": "0x..."
+}
+```
+
+Tạo password hash bằng hàm `hash_password` của API, ví dụ từ thư mục `backend`:
 
 ```powershell
+.\.venv-firestore\Scripts\python.exe -c "from app.main import hash_password; print(hash_password('replace-with-a-strong-password'))"
+```
+
+Thay chuỗi minh họa bằng mật khẩu mạnh và không chia sẻ kết quả hash/password. Địa chỉ ví phải có role ADMIN trên contract. Sau khi đăng nhập, ADMIN có thể tạo customer/account từ giao diện; API hash mật khẩu và cấp role CUSTOMER khi blockchain được bật.
+
+`provision_firebase_user.py` là helper cho luồng Firebase Auth khác, không tạo trường password mà `app.main` hiện yêu cầu. Không dùng script đó để bootstrap tài khoản cho entrypoint hiện tại.
+
+## Kiểm thử backend
+
+Integration test dùng SQLite database tạm và Ganache local để kiểm tra API–contract. Tests không truy cập Firestore project và không ghi lên Sepolia.
+
+```powershell
+cd BlockChain-Access-Audit\blockchain
+npm ci
+
+cd ..\backend
+.\.venv-firestore\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv-firestore\Scripts\python.exe -m pytest -q tests
+```
+
+## Demo phát hiện can thiệp
+
+Lệnh sau cố ý thay đổi `resource` của event trong Firestore mà không thay đổi `data_hash`. Chỉ dùng với dữ liệu demo:
+
+```powershell
+cd BlockChain-Access-Audit\backend
 .\.venv-firestore\Scripts\python.exe .\tamper_data.py --event-id EVENT_ID --confirm
 ```
 
-Verify the same event again in the dashboard; integrity verification should report a mismatch. This command modifies Firestore data, so use it only with a demo event.
+Sau đó xác minh event trong Audit Dashboard để kiểm tra kết quả mismatch. Lệnh này sửa dữ liệu từ Firestore; không chạy trên event cần giữ nguyên.
