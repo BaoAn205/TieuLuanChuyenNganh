@@ -6,6 +6,7 @@ import os
 import secrets
 import sqlite3
 import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from web3 import Web3
-from web3.exceptions import BadFunctionCallOutput
+from web3.exceptions import BadFunctionCallOutput, Web3RPCError
 
 try:
     from .crypto_utils import sha256
@@ -359,6 +360,35 @@ def event_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def send_signed_transaction(
+    web3: Web3,
+    account: Any,
+    build_transaction: Callable[[int], dict[str, Any]],
+) -> Any:
+    with BLOCKCHAIN_TX_LOCK:
+        for _ in range(3):
+            nonce = web3.eth.get_transaction_count(account.address, "pending")
+            transaction = build_transaction(nonce)
+            signed = account.sign_transaction(transaction)
+            try:
+                return web3.eth.send_raw_transaction(signed.raw_transaction)
+            except Web3RPCError as error:
+                if "replacement transaction underpriced" not in str(error).lower():
+                    raise
+                if web3.eth.get_transaction_count(account.address, "pending") <= nonce:
+                    raise HTTPException(
+                        503,
+                        "Blockchain signer nonce is occupied by a pending transaction. "
+                        "Ensure only one backend instance uses this signer and resolve "
+                        "the pending Sepolia transaction before retrying.",
+                    ) from error
+        raise HTTPException(
+            503,
+            "Blockchain signer nonce kept changing; retry the request after pending "
+            "transactions are confirmed.",
+        )
+
+
 def record_on_blockchain(event: dict[str, Any]) -> dict[str, Any] | None:
     if not BLOCKCHAIN_ENABLED:
         return None
@@ -395,16 +425,17 @@ def record_on_blockchain(event: dict[str, Any]) -> dict[str, Any] | None:
     # Use the pending nonce so an earlier unmined transaction cannot cause a
     # replacement-underpriced error. The lock prevents concurrent requests in
     # this Render process from building transactions with the same nonce.
-    with BLOCKCHAIN_TX_LOCK:
-        transaction = audit_call.build_transaction({
+    transaction_hash = send_signed_transaction(
+        web3,
+        account,
+        lambda nonce: audit_call.build_transaction({
             "from": account.address,
-            "nonce": web3.eth.get_transaction_count(account.address, "pending"),
+            "nonce": nonce,
             "chainId": web3.eth.chain_id,
             "gas": max(50000, estimated_gas * 120 // 100),
             "gasPrice": web3.eth.gas_price,
-        })
-        signed = account.sign_transaction(transaction)
-        transaction_hash = web3.eth.send_raw_transaction(signed.raw_transaction)
+        }),
+    )
     receipt = web3.eth.wait_for_transaction_receipt(transaction_hash)
     if receipt.status != 1:
         raise HTTPException(
@@ -763,19 +794,20 @@ def create_customer(
         if contract.functions.getRole(account.address).call() != ROLE_IDS["ADMIN"]:
             raise HTTPException(503, "BLOCKCHAIN_PRIVATE_KEY must belong to an ADMIN wallet on this contract")
         try:
-            with BLOCKCHAIN_TX_LOCK:
-                tx = contract.functions.grantRole(
+            tx_hash = send_signed_transaction(
+                web3,
+                account,
+                lambda nonce: contract.functions.grantRole(
                     Web3.to_checksum_address(wallet_address), ROLE_IDS["CUSTOMER"],
                     bytes.fromhex(sha256(user_id)),
                 ).build_transaction({
                     "from": account.address,
-                    "nonce": web3.eth.get_transaction_count(account.address, "pending"),
+                    "nonce": nonce,
                     "chainId": web3.eth.chain_id,
                     "gas": 200000,
                     "gasPrice": web3.eth.gas_price,
-                })
-                signed = account.sign_transaction(tx)
-                tx_hash = web3.eth.send_raw_transaction(signed.raw_transaction)
+                }),
+            )
             receipt = web3.eth.wait_for_transaction_receipt(tx_hash)
             if receipt.status != 1:
                 raise HTTPException(502, "Blockchain rejected customer role assignment")

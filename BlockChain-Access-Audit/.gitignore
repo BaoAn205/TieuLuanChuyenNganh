@@ -1,6 +1,7 @@
 node_modules/
 .env
 backend/.venv/
+backend/.venv-firestore/
 backend/database.db
 **/__pycache__/
 *.py[cod]
