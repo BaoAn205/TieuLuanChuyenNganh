@@ -1,57 +1,70 @@
-# Sample Hardhat 3 Project (`mocha` and `ethers`)
+# Smart Contract và Ethereum Sepolia
 
-This project showcases a Hardhat 3 project using `mocha` for tests and the `ethers` library for Ethereum interactions.
+Module này chứa Solidity contract, Hardhat configuration, scripts và unit tests. Contract đang được ứng dụng cấu hình sử dụng đã triển khai trên **Ethereum Sepolia**; không cần chạy Hardhat node hoặc Ganache để dùng bản web deployed.
 
-To learn more about Hardhat 3, please visit the [Getting Started guide](https://hardhat.org/docs/getting-started#getting-started-with-hardhat-3). To share your feedback, join our [Hardhat 3](https://hardhat.org/hardhat3-telegram-group) Telegram group or [open an issue](https://github.com/NomicFoundation/hardhat/issues/new) in our GitHub issue tracker.
+## Contract đang cấu hình
 
-## Project Overview
+| Thông tin | Giá trị |
+| --- | --- |
+| Mạng | Ethereum Sepolia |
+| Chain ID | `11155111` (`0xaa36a7`) |
+| RPC endpoint cấu hình frontend/backend | `https://ethereum-sepolia-rpc.publicnode.com` |
+| Contract | [`0xFf01dc0882f66fdb510b78f713460daE88Dd4b07`](https://sepolia.etherscan.io/address/0xFf01dc0882f66fdb510b78f713460daE88Dd4b07) |
+| Solidity compiler | `0.8.34` |
 
-This example project includes:
+Địa chỉ RPC là cấu hình public hiện tại, có thể thay bằng endpoint Sepolia khác. Contract address cần thống nhất giữa backend service environment và thông tin contract được công bố ở tài liệu.
 
-- A simple Hardhat configuration file.
-- Foundry-compatible Solidity unit tests.
-- TypeScript integration tests using `mocha` and ethers.js
-- Examples demonstrating how to connect to different types of networks, including locally simulating OP mainnet.
+## Vai trò
 
-## Usage
+| Giá trị enum | Role | Quyền chính |
+| ---: | --- | --- |
+| 0 | `NONE` | Không có quyền |
+| 1 | `ADMIN` | Cấp/thu hồi role; đọc, xác minh và ghi audit |
+| 2 | `STAFF` | Đọc và ghi audit |
+| 3 | `AUDITOR` | Đọc và xác minh audit |
+| 4 | `CUSTOMER` | Xác minh audit và đọc audit gắn với user ID hash của mình |
 
-### Running Tests
+## Dữ liệu on-chain và kiểm soát truy cập
 
-To run all the tests in the project, execute the following command:
+`AccessAndAudit.sol` lưu `eventId`, SHA-256 user ID hash, action, resource, timestamp, result, data hash và transaction actor. Contract không lưu password, tên, số dư hoặc nội dung chi tiết giao dịch.
 
-```shell
-npx hardhat test
+- `grantRole` và `revokeRole` chỉ dành cho ADMIN.
+- `recordAudit` chỉ cho ADMIN/STAFF; event ID trùng và zero data hash bị từ chối.
+- `getAudit` cho ADMIN/STAFF/AUDITOR; `getMyAudit` giới hạn CUSTOMER theo user ID hash.
+- `verifyAudit` so sánh data hash với bằng chứng được contract lưu.
+- Mỗi lần ghi audit phát sự kiện `AuditRecorded` để receipt có thể được đối soát theo event ID.
+
+Backend dùng một signer để gửi transaction; vì vậy địa chỉ `actor` trên chain là backend signer, không phải MetaMask user đang đăng nhập. MetaMask wallet của user được backend kiểm tra role và đối chiếu với wallet gắn trong profile.
+
+## Chạy contract tests
+
+Hardhat tests sử dụng mạng mô phỏng do Hardhat quản lý; chúng không gửi transaction đến Sepolia:
+
+```powershell
+cd BlockChain-Access-Audit\blockchain
+npm ci
+npm test
 ```
 
-You can also selectively run the Solidity or `mocha` tests:
+Compile riêng:
 
-```shell
-npx hardhat test solidity
-npx hardhat test mocha
+```powershell
+npx hardhat compile
 ```
 
-### Make a deployment to Sepolia
+Backend integration tests tạo một Ganache local ephemeral và deploy contract test riêng. Ganache đó không phải contract deployment đang dùng trên Sepolia.
 
-This project includes an example Ignition module to deploy the contract. You can deploy this module to a locally simulated chain or to Sepolia.
+## Deploy lại contract (chỉ khi có chủ đích)
 
-To run the deployment to a local chain:
+Không deploy lại chỉ để chạy ứng dụng. Redeploy tạo địa chỉ contract mới; khi đó cần cập nhật đồng bộ `BLOCKCHAIN_CONTRACT_ADDRESS` trong backend service, frontend/docs nếu cần, và cấp lại các role trên deployment mới.
 
-```shell
-npx hardhat ignition deploy ignition/modules/Counter.ts
-```
+`hardhat.config.ts` có network Sepolia, còn `scripts/deploy.ts` là script deploy. Chỉ tài khoản có quyền deploy và Sepolia test ETH mới thực hiện được. Tuyệt đối không đưa private key vào source control; dùng cơ chế quản lý secret phù hợp cho Hardhat và deployer.
 
-To run the deployment to Sepolia, you need an account with funds to send the transaction. The provided Hardhat configuration includes a Configuration Variable called `SEPOLIA_PRIVATE_KEY`, which you can use to set the private key of the account you want to use.
+Script `scripts/grant-customer-role.ts` cần được chạy với network/signers đúng. Kiểm tra cấu hình target trước khi gửi transaction; với ứng dụng hiện tại, customer tạo từ Admin workspace được backend signer cấp role tự động khi bật blockchain.
 
-You can set the `SEPOLIA_PRIVATE_KEY` variable using the `hardhat-keystore` plugin or by setting it as an environment variable.
+## Tham chiếu
 
-To set the `SEPOLIA_PRIVATE_KEY` config variable using `hardhat-keystore`:
-
-```shell
-npx hardhat keystore set SEPOLIA_PRIVATE_KEY
-```
-
-After setting the variable, you can run the deployment with the Sepolia network:
-
-```shell
-npx hardhat ignition deploy --network sepolia ignition/modules/Counter.ts
-```
+- Contract source: [`contracts/AccessAndAudit.sol`](contracts/AccessAndAudit.sol)
+- Hardhat configuration: [`hardhat.config.ts`](hardhat.config.ts)
+- Unit tests: [`test/AccessAndAudit.test.ts`](test/AccessAndAudit.test.ts)
+- Hướng dẫn hệ thống và biến môi trường backend: [`../README.md`](../README.md) và [`../backend/README.md`](../backend/README.md)
