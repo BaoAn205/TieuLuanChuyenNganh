@@ -129,6 +129,7 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def request_ip(request: Request) -> str:
+    # Uvicorn resolves forwarded client IPs here only from trusted proxies.
     return request.client.host if request.client else "unknown"
 
 

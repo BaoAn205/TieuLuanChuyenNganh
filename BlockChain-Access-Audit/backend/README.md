@@ -62,9 +62,12 @@ Local health check: `http://127.0.0.1:8000/health`; FastAPI OpenAPI UI: `http://
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path tới service-account JSON được mount bằng secret file |
 | `GOOGLE_CLOUD_PROJECT` | `tieuluanchuyennganh-551bf` |
 | `CORS_ORIGINS` | Các origin được phép gọi API, phân cách bằng dấu phẩy |
+| `FORWARDED_ALLOW_IPS` | Danh sách proxy IP Uvicorn tin cậy; đặt `*` trên Render nếu backend chỉ nhận request qua Render proxy |
 | `PORT` | Port do hosting platform cấp; Dockerfile đọc biến này |
 
 Nếu dùng Railway secret file, cấu hình `GOOGLE_APPLICATION_CREDENTIALS` thành path mount của file. Không dán nội dung service-account JSON vào Git, README, ticket hay frontend. Không dùng private key có tài sản thật làm backend signer.
+
+Trên Render, thêm `FORWARDED_ALLOW_IPS=*` trong Environment rồi redeploy để Uvicorn tin header `X-Forwarded-For` do Render proxy chuyển tiếp. Chỉ dùng `*` khi mọi request đều đi qua proxy của hosting; không tự đọc forwarded header chưa được proxy tin cậy xác nhận.
 
 ### Đồng bộ URL API và CORS
 

@@ -105,11 +105,14 @@ Firebase Web config trong `frontend/js/firebase-config.js` là client configurat
 | `BLOCKCHAIN_CONTRACT_ADDRESS` | Địa chỉ `AccessAndAudit` trên Sepolia |
 | `BLOCKCHAIN_PRIVATE_KEY` | Backend signer secret; không phải biến frontend |
 | `CORS_ORIGINS` | Danh sách origin được phép, phân cách bằng dấu phẩy |
+| `FORWARDED_ALLOW_IPS` | Proxy IPs được Uvicorn tin cậy; đặt `*` khi service chỉ nhận request qua Render proxy |
 | `PORT` | Port do hosting platform cấp |
 
 Trong deployment Railway, lưu khóa và service-account file dưới dạng secret/service secret file. Giá trị `GOOGLE_APPLICATION_CREDENTIALS` phải trỏ tới file JSON được mount; không đặt nội dung JSON nhạy cảm trong repository. Tên biến `FIREBASE_PROJECT_ID` cũng được Firestore helper hỗ trợ nếu không đặt `GOOGLE_CLOUD_PROJECT`.
 
 Các transaction blockchain dùng chung một backend signer và được tuần tự hóa trong từng process. Không chạy nhiều deployment/replica độc lập cùng ký bằng một private key; nếu API trả `503` về pending nonce, kiểm tra giao dịch pending của signer trên Sepolia, chỉ retry sau khi giao dịch được xác nhận hoặc xử lý, và kiểm tra không còn backend khác dùng cùng signer.
+
+Để Audit Event nhận IP máy truy cập trên Render, đặt `FORWARDED_ALLOW_IPS=*` trong Environment của backend rồi redeploy. Uvicorn sẽ dùng `X-Forwarded-For` do proxy tin cậy chuyển tiếp để cập nhật `request.client.host`. Chỉ bật giá trị này khi API chỉ nhận kết nối qua proxy của hosting; nếu chạy môi trường khác, giới hạn biến này ở các địa chỉ proxy tin cậy thay vì tin header do client gửi.
 
 ## Tài khoản và quyền truy cập
 
