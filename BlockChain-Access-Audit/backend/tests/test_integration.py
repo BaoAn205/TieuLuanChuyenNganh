@@ -366,21 +366,47 @@ def test_password_hashing_profile_logout_and_session_revocation(client):
     assert client.get("/api/accounts/customer-001", headers=headers).status_code == 401
 
 
-def test_wrong_password_does_not_create_a_session(client):
+def test_failed_logins_are_audited_and_filterable_by_source_ip(client):
     with main.connect() as connection:
         before = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-    response = client.post(
-        "/api/login",
-        json={
-            "userId": "customer-001",
-            "password": "incorrect",
-            "walletAddress": DEMO_WALLETS["customer-001"],
-        },
-    )
+    for user_id in ("customer-001", "missing-user"):
+        response = client.post(
+            "/api/login",
+            json={"userId": user_id, "password": "incorrect"},
+        )
+        assert response.status_code == 401
     with main.connect() as connection:
         after = connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-    assert response.status_code == 401
+        failures = connection.execute(
+            """SELECT * FROM audit_events
+            WHERE action = 'LOGIN' AND result = 'FAILURE'
+            ORDER BY event_id"""
+        ).fetchall()
     assert after == before
+    assert len(failures) == 2
+    known_account_failure, unknown_account_failure = map(main.event_dict, failures)
+    assert known_account_failure["userId"] == "customer-001"
+    assert known_account_failure["role"] == "CUSTOMER"
+    assert unknown_account_failure["userId"] == "unauthenticated"
+    assert unknown_account_failure["role"] == "ANONYMOUS"
+    assert unknown_account_failure["details"]["attemptedUserId"] == "missing-user"
+    assert all(event["sourceIp"] == "testclient" for event in (
+        known_account_failure, unknown_account_failure
+    ))
+    assert all(event["blockchainTxHash"] is None for event in (
+        known_account_failure, unknown_account_failure
+    ))
+
+    auditor = login(client, "auditor-001", "audit123")
+    response = client.get(
+        "/api/audit/logs?sourceIp=testclient&action=LOGIN",
+        headers={"Authorization": f"Bearer {auditor['sessionToken']}"},
+    )
+    assert response.status_code == 200
+    filtered_failures = [
+        event for event in response.json()["events"] if event["result"] == "FAILURE"
+    ]
+    assert len(filtered_failures) == 2
 
 
 def test_login_rejects_wallet_assigned_to_another_role(client):

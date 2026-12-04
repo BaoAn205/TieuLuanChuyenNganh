@@ -2,6 +2,54 @@
 
 Các kịch bản dưới đây mô phỏng tấn công có kiểm soát trên ứng dụng local và tài khoản demo. Không dùng với tài khoản hoặc dữ liệu thật. Các lệnh API chỉ gửi request tới `127.0.0.1:8000`.
 
+## Kịch bản demo xuyên suốt: phát hiện truy cập đáng ngờ và kiểm tra bằng chứng
+
+### Mục tiêu
+
+Kịch bản mô phỏng một giao dịch nội bộ hợp lệ, sau đó có nhiều lần đăng nhập sai nhắm vào tài khoản khách hàng. Auditor/SOC dùng Audit Dashboard để lọc các lần `LOGIN` thất bại theo IP, rồi xác minh event giao dịch. Cuối cùng, trong môi trường demo, thay đổi một trường của event trong Firestore để thấy vì sao cần đối chiếu hash với bằng chứng blockchain.
+
+### 1. Thiết lập truy cập đúng vai trò
+
+1. Đăng nhập `customer-001`, thực hiện hoặc chọn một giao dịch demo `TRANSFER` đã thành công. Ghi lại `eventId`.
+2. Thử đăng nhập với `auditor-001` trên Audit Dashboard. Auditor/Admin được xem audit logs; Customer chỉ được xem log của chính mình. Các API kiểm tra session và quyền theo vai trò, không dựa vào việc ẩn nút trên giao diện.
+3. Với blockchain bật, event giao dịch thành công được neo bằng hash lên Ganache. Chi tiết giao dịch vẫn nằm ngoài chain; không ghi mật khẩu, token, số dư hoặc dữ liệu cá nhân lên blockchain.
+
+### 2. Mô phỏng nhiều thông tin đăng nhập sai
+
+API đăng nhập không yêu cầu session nên có thể gửi thử các mật khẩu sai tới tài khoản demo. Mỗi lần thất bại trả về cùng HTTP `401`, không tạo session, nhưng tạo audit event `LOGIN / FAILURE` chứa IP nguồn và tài khoản bị thử (không lưu mật khẩu). Thử ba lần:
+
+```powershell
+1..3 | ForEach-Object {
+  try {
+    Invoke-RestMethod "http://127.0.0.1:8000/api/login" -Method Post `
+      -ContentType "application/json" `
+      -Body (@{ userId = "customer-001"; password = "WrongDemoPassword$_" } | ConvertTo-Json)
+  } catch {
+    "Attempt $_ -> HTTP $([int]$_.Exception.Response.StatusCode)"
+  }
+}
+```
+
+### 3. SOC truy vết IP và tài khoản bị nhắm tới
+
+1. Mở Audit Dashboard bằng `auditor-001`.
+2. Lọc `Action = LOGIN`, `Source IP = 127.0.0.1` (IP của máy chạy lệnh local), và nếu cần `Role = CUSTOMER`.
+3. Đối chiếu các hàng `FAILURE`: cùng IP, cùng tài khoản đích, thời điểm và Event ID. Mở **Details** để xem `attemptedUserId` và nguyên nhân `INVALID_CREDENTIALS`. Lần đăng nhập không thành công được giữ off-chain để tránh biến mỗi request chưa xác thực thành một giao dịch blockchain tốn tài nguyên; dữ liệu vẫn có hash để phát hiện sửa đổi ngoài ý muốn, nhưng không có bằng chứng on-chain độc lập.
+4. Diễn giải: đây là dấu hiệu nhiều lần thử thông tin đăng nhập từ một nguồn, không tự nó chứng minh đã có xâm nhập. SOC ghi nhận IP và thời điểm, rà soát các event `LOGIN / SUCCESS` tiếp theo, session, giao dịch và nguồn log hạ tầng trước khi kết luận. Trong demo local, IP có thể chỉ là loopback; khi chạy sau reverse proxy cần cấu hình proxy tin cậy để lấy IP client, không tin tùy ý header do client gửi.
+
+### 4. Xác minh event giao dịch và giải thích `MISMATCH`
+
+1. Lọc event `TRANSFER` vừa ghi và bấm **Verify**. `MATCH` nghĩa là nội dung event hiện tại khớp hash đã tính và, khi event có neo chain, hash trên blockchain; đây là bằng chứng event chưa khác snapshot được neo. Nó không khẳng định giao dịch ngoài mô phỏng đã xảy ra tại ngân hàng thật.
+2. Để minh họa nguy cơ thay đổi nội bộ, ghi lại `resource` ban đầu trong Details rồi cố ý sửa event demo trong Firestore mà không sửa `data_hash`:
+
+   ```powershell
+   cd ..\backend
+   .\.venv-firestore\Scripts\python.exe tamper_data.py --event-id EVENT_ID --confirm
+   ```
+
+3. Bấm **Verify** lại. `MISMATCH` xảy ra vì nội dung Firestore sau chỉnh sửa tạo ra hash khác hash ban đầu đã được lưu/neo. Bản ghi đó không còn đáng tin để dùng làm bằng chứng cho hoạt động nghiệp vụ; cần giữ lại event ID, IP, thời điểm, transaction/block mapping và so sánh với các nguồn độc lập. Mismatch chứng minh có khác biệt so với bằng chứng đã neo, nhưng tự nó không xác định ai sửa hoặc trường hợp nào là dữ liệu đúng.
+4. Chỉ trong dữ liệu demo, khôi phục chính xác giá trị `resource` ban đầu rồi Verify lại; kết quả cần trở lại `MATCH`. Không tiếp tục dùng event đã sửa làm chứng cứ.
+
 ## Chuẩn bị
 
 1. Khởi động Ganache, contract, backend và frontend theo [README](../README.md#chạy-demo-trên-windows).

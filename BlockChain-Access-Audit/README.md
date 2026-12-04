@@ -94,7 +94,18 @@ Chọn event demo trong Audit Dashboard, sau đó chạy lệnh dưới đây tr
 
 Verify lại event trong dashboard để xem cảnh báo mismatch. Chỉ dùng với dữ liệu demo.
 
-### 7. Các demo attack an toàn
+### 7. Demo xuyên suốt: phân quyền, truy vết IP và xác minh dữ liệu
+
+Mở [Attack demo scenarios](docs/attack-demos.md), mục **Kịch bản demo xuyên suốt** để diễn tập:
+
+1. Customer tạo/chọn một giao dịch demo; Auditor/Admin xem được audit log còn Customer chỉ xem được log của mình.
+2. Gửi nhiều lần đăng nhập sai tới API. Mỗi lần trả `401`, không tạo session, nhưng ghi `LOGIN / FAILURE` cùng IP và user ID bị thử; không ghi mật khẩu và không đưa lần thử chưa xác thực lên blockchain.
+3. SOC lọc `LOGIN` theo IP để rà các lần thử, rồi xem event giao dịch và Verify.
+4. Thay đổi có chủ đích một trường trong event Firestore demo để thấy `MISMATCH`: dữ liệu hiện tại không còn khớp snapshot hash đã neo. Mismatch là tín hiệu cần điều tra, không tự xác định người sửa hay dữ liệu nào đúng.
+
+Kịch bản đầy đủ giải thích mục đích của việc Verify và có các bước khôi phục dữ liệu demo.
+
+### 8. Các demo attack an toàn
 
 Xem [Attack demo scenarios](docs/attack-demos.md) để chạy các kịch bản kiểm tra truy cập trái phép, giả mạo giao dịch/replay và can thiệp dữ liệu audit. Chỉ chạy trên Ganache và tài khoản demo; hướng dẫn ghi rõ kết quả mong đợi và cách khôi phục dữ liệu.
 

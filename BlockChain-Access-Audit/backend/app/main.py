@@ -23,6 +23,7 @@ except ImportError:
 DB_PATH = Path(__file__).resolve().parent.parent / "database.db"
 DATABASE_BACKEND = os.getenv("DATABASE_BACKEND", "firestore").lower()
 ROLES = {"ADMIN", "STAFF", "AUDITOR", "CUSTOMER"}
+AUDIT_ROLES = ROLES | {"ANONYMOUS"}
 ROLE_IDS = {"ADMIN": 1, "STAFF": 2, "AUDITOR": 3, "CUSTOMER": 4}
 ACTIONS = {
     "LOGIN", "LOGOUT", "VIEW_ACCOUNT", "VIEW_TRANSACTION",
@@ -426,17 +427,20 @@ def record_on_blockchain(event: dict[str, Any]) -> dict[str, Any] | None:
 
 def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
               resource: str, result: str, details: dict[str, Any],
-              source_ip: str = "127.0.0.1") -> dict[str, Any]:
+              source_ip: str = "127.0.0.1", *,
+              role_override: str | None = None,
+              record_blockchain: bool = True) -> dict[str, Any]:
     if use_firestore():
         store = firestore_store()
-        user = store.get_user(user_id)
-        if user is None:
+        user = store.get_user(user_id) if role_override is None else None
+        if role_override is None and user is None:
             raise HTTPException(404, "Không tìm thấy user")
-        if user["role"] not in ROLES or action not in ACTIONS:
+        role = role_override if role_override is not None else user["role"]
+        if role not in AUDIT_ROLES or action not in ACTIONS:
             raise HTTPException(400, "Role hoặc action không hợp lệ")
         event = {
             "eventId": store.reserve_id("audit_event_id"), "userId": user_id,
-            "role": user["role"], "action": action, "resource": resource,
+            "role": role, "action": action, "resource": resource,
             "timestamp": now(), "sourceIp": source_ip or "unknown",
             "result": result, "riskLevel": "UNASSESSED", "dataHash": "",
             "hashVersion": 2, "blockchainTxHash": None,
@@ -444,7 +448,7 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
             "details": details,
         }
         event["dataHash"] = event_data_hash(event)
-        chain_record = record_on_blockchain(event)
+        chain_record = record_on_blockchain(event) if record_blockchain else None
         if chain_record:
             event.update({
                 "blockchainTxHash": chain_record["txHash"],
@@ -464,10 +468,14 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
             "details": details,
         }, merge=False)
         return event
-    user = connection.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
-    if user is None:
+    user = (
+        connection.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if role_override is None else None
+    )
+    if role_override is None and user is None:
         raise HTTPException(404, "Không tìm thấy user")
-    if user["role"] not in ROLES or action not in ACTIONS:
+    role = role_override if role_override is not None else user["role"]
+    if role not in AUDIT_ROLES or action not in ACTIONS:
         raise HTTPException(400, "Role hoặc action không hợp lệ")
     timestamp = now()
     source_ip = source_ip or "unknown"
@@ -477,11 +485,11 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
          data_hash, hash_version, blockchain_tx_hash, blockchain_block_number,
          blockchain_log_index, details)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (user_id, user["role"], action, resource, timestamp, source_ip,
+        (user_id, role, action, resource, timestamp, source_ip,
          result, "UNASSESSED", "0" * 64, 2, None, None, None, json.dumps(details)),
     )
     event = {
-        "eventId": cursor.lastrowid, "userId": user_id, "role": user["role"],
+        "eventId": cursor.lastrowid, "userId": user_id, "role": role,
         "action": action, "resource": resource, "timestamp": timestamp,
         "sourceIp": source_ip, "result": result, "riskLevel": "UNASSESSED",
         "dataHash": "", "hashVersion": 2, "blockchainTxHash": None,
@@ -493,11 +501,13 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
         (data_hash, cursor.lastrowid),
     )
     event["dataHash"] = data_hash
-    try:
-        transaction_hash = record_on_blockchain(event)
-    except Exception:
-        connection.rollback()
-        raise
+    transaction_hash = None
+    if record_blockchain:
+        try:
+            transaction_hash = record_on_blockchain(event)
+        except Exception:
+            connection.rollback()
+            raise
     if transaction_hash:
         connection.execute(
             """UPDATE audit_events SET blockchain_tx_hash = ?,
@@ -546,8 +556,20 @@ def login(payload: dict[str, Any], request: Request) -> dict[str, Any]:
             (payload.get("userId"),),
         ).fetchone()
     if user is None or not verify_password(payload.get("password", ""), user["password"]):
-        if connection is not None:
-            connection.close()
+        attempted_user_id = str(payload.get("userId") or "").strip()[:128]
+        event_user_id = str(user["user_id"]) if user is not None else "unauthenticated"
+        event_role = user["role"] if user is not None and user["role"] in ROLES else "ANONYMOUS"
+        try:
+            add_event(
+                connection, event_user_id, "LOGIN", "banking-session", "FAILURE",
+                {"reason": "INVALID_CREDENTIALS", "attemptedUserId": attempted_user_id},
+                request_ip(request), role_override=event_role, record_blockchain=False,
+            )
+            if connection is not None:
+                connection.commit()
+        finally:
+            if connection is not None:
+                connection.close()
         raise HTTPException(401, "Thông tin đăng nhập không đúng")
     wallet_address = str(payload.get("walletAddress", ""))
     if not user["wallet_address"] or wallet_address.lower() != user["wallet_address"].lower():
@@ -1080,6 +1102,7 @@ def transfer(
 def events(
     authorization: str | None = Header(default=None),
     user_id: str | None = Query(default=None, alias="userId"),
+    source_ip: str | None = Query(default=None, alias="sourceIp"),
     role: str | None = None,
     action: str | None = None,
     from_time: str | None = Query(default=None, alias="from"),
@@ -1096,6 +1119,8 @@ def events(
         records = [event_dict(row) for row in stored_records]
         if user_id:
             records = [row for row in records if row["userId"] == user_id]
+        if source_ip:
+            records = [row for row in records if row["sourceIp"] == source_ip]
         if role:
             records = [row for row in records if row["role"] == role.upper()]
         if action:
@@ -1117,7 +1142,8 @@ def events(
     filters = []
     parameters: list[Any] = []
     for column, value in (
-        ("user_id", user_id), ("role", role.upper() if role else None),
+        ("user_id", user_id), ("source_ip", source_ip),
+        ("role", role.upper() if role else None),
         ("action", action.upper() if action else None),
     ):
         if value:
