@@ -821,7 +821,13 @@ def create_customer(
         "user_id": user_id, "full_name": full_name, "role": "CUSTOMER",
         "password": hash_password(password), "wallet_address": Web3.to_checksum_address(wallet_address),
     }
-    account_row = {"account_id": account_id, "user_id": user_id, "balance": float(balance)}
+    account_row = {
+        "account_id": account_id,
+        "user_id": user_id,
+        "balance": float(balance),
+        # The administrator-provided opening balance is the initial transfer checkpoint.
+        "audited_balance": float(balance),
+    }
     if use_firestore():
         try:
             store.create_customer(user, account_row)
@@ -1047,7 +1053,11 @@ def transfer(
         except PermissionError as error:
             raise HTTPException(403, str(error)) from error
         except ValueError as error:
-            status_code = 409 if "idempotency key" in str(error).lower() else 400
+            error_message = str(error).lower()
+            status_code = 409 if any(
+                marker in error_message
+                for marker in ("idempotency key", "balance checkpoint", "audited checkpoint")
+            ) else 400
             raise HTTPException(status_code, str(error)) from error
 
         if atomic_result["duplicate"]:
