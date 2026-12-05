@@ -113,6 +113,8 @@ function detailFields(event) {
 		['Action', event.action], ['Resource', event.resource], ['Timestamp', event.timestamp],
 		['Source IP', event.sourceIp], ['Result', event.result], ['Risk level', event.riskLevel],
 		['Data hash', event.dataHash], ['Hash version', event.hashVersion],
+        ['Anchor status', event.blockchainStatus], ['Anchor retry count', event.anchorAttempts],
+        ['Anchor error', event.anchorError || 'None'],
 		['Transaction hash', event.blockchainTxHash || 'Not recorded'],
 		['Block number', event.blockchainBlockNumber ?? 'Not recorded'],
 		['Log index', event.blockchainLogIndex ?? 'Not recorded'], ['Details', JSON.stringify(event.details)],
@@ -141,11 +143,12 @@ $('#events').addEventListener('click', async (event) => {
 				method: 'POST',
 				body: JSON.stringify({ eventId: Number(verifyButton.dataset.verifyId) }),
 			});
-            verifyButton.textContent = result.verified ? (result.onChainVerified === true ? 'MATCH' : 'LOCAL MATCH') : 'MISMATCH';
+            verifyButton.textContent = result.integrityStatus === 'PENDING' ? 'PENDING' : result.verified ? (result.onChainVerified === true ? 'ON-CHAIN MATCH' : 'LOCAL ONLY') : 'MISMATCH';
             verifyButton.disabled = false;
-			verifyButton.classList.toggle('verified', result.verified);
+			verifyButton.classList.toggle('verified', result.verified && result.onChainVerified === true);
 			verifyButton.classList.toggle('invalid', !result.verified);
-			status(result.message, result.verified ? 'success' : 'error');
+            const check = value => value === null || value === undefined ? 'not checked' : value ? 'MATCH' : 'MISMATCH';
+            status(`${result.message}. Local hash: ${check(result.auditHashMatch)}; blockchain: ${check(result.onChainVerified)}; current balance: ${check(result.balanceMatch)} (${result.balanceScope}); transaction: ${check(result.transactionMatch)}.`, !result.verified ? 'error' : result.onChainVerified === true ? 'success' : '');
 		} catch (error) {
 			verifyButton.disabled = false;
 			status(error.message, 'error');
@@ -171,6 +174,23 @@ $('#clearFilters').addEventListener('click', () => {
 });
 $('#refresh').addEventListener('click', () => loadEvents());
 $('#loadMore').addEventListener('click', () => loadEvents(undefined, true));
+
+$('#accountIntegrityForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = event.target.querySelector('button');
+    button.disabled = true;
+    const output = $('#accountIntegrityStatus');
+    try {
+        const data = await callApi(`/api/accounts/${encodeURIComponent($('#integrityAccountId').value.trim())}/integrity`);
+        output.textContent = `${data.accountId}: ${data.integrityStatus}. ${data.message}`;
+        output.className = `status ${data.integrityStatus === 'ONCHAIN_MATCH' ? 'success' : data.integrityStatus === 'MISMATCH' ? 'error' : ''}`;
+    } catch (error) {
+        output.textContent = `Verification unavailable: ${error.message}`;
+        output.className = 'status error';
+    } finally {
+        button.disabled = false;
+    }
+});
 
 $('#connectAuditWallet').addEventListener('click', async () => {
 	try {

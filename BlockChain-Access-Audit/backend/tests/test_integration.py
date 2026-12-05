@@ -535,7 +535,7 @@ def test_expired_session_is_rejected_and_removed(client):
         ).fetchone() is None
 
 
-def test_legacy_event_without_chain_transaction_is_reported_offchain_only(client):
+def test_removing_tx_metadata_cannot_hide_existing_blockchain_evidence(client):
     customer = login(client, "customer-001", "customer123")
     event_id = customer["audit"]["eventId"]
     headers = {"Authorization": f"Bearer {customer['sessionToken']}"}
@@ -552,5 +552,37 @@ def test_legacy_event_without_chain_transaction_is_reported_offchain_only(client
     )
     assert response.status_code == 200
     assert response.json()["verified"] is True
-    assert response.json()["onChainVerified"] is None
-    assert "off-chain" in response.json()["message"]
+    assert response.json()["onChainVerified"] is True
+    assert response.json()["integrityStatus"] == "ONCHAIN_MATCH"
+
+
+def test_balance_checkpoint_rehash_attack_is_blocked_by_real_contract(client, monkeypatch):
+    from unittest.mock import MagicMock
+
+    with main.connect() as connection:
+        event = main.add_event(connection, "customer-001", "TRANSFER", "ACC-2002", "SUCCESS", {
+            "amount": 10, "transactionId": 1, "balanceSnapshots": [
+                {"accountId": "ACC-1001", "before": 110, "after": 100},
+                {"accountId": "ACC-2002", "before": 40, "after": 50},
+            ],
+        })
+        connection.commit()
+        row = dict(connection.execute("SELECT * FROM audit_events WHERE event_id = ?", (event["eventId"],)).fetchone())
+    row["details"] = json.loads(row["details"])
+    accounts = [
+        dict(account_id="ACC-1001", balance=100, audited_balance=100, balance_audit_event_id=event["eventId"]),
+        dict(account_id="ACC-2002", balance=50, audited_balance=50, balance_audit_event_id=event["eventId"]),
+    ]
+    store = MagicMock()
+    store.get_audit_event.return_value = row
+    assert main.prepare_balance_checkpoints(store, accounts)["ACC-1001"]["dataHash"] == event["dataHash"]
+
+    # Attacker changes both balance fields, then even recalculates the stored hash.
+    accounts[0]["balance"] = accounts[0]["audited_balance"] = 1000
+    row["details"]["balanceSnapshots"][0]["after"] = 1000
+    row["data_hash"] = main.event_data_hash(main.event_dict(row))
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as caught:
+        main.prepare_balance_checkpoints(store, accounts)
+    assert caught.value.status_code == 409
+    assert "CHECKPOINT_TAMPERED" in caught.value.detail

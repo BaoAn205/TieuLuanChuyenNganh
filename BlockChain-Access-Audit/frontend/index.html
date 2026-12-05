@@ -101,7 +101,7 @@
             </div>
             <div class="balance-meta">
               <span>Audit status</span>
-              <strong>Verified</strong>
+              <strong id="balanceAuditState">Not checked</strong>
             </div>
           </div>
         </div>
@@ -119,8 +119,9 @@
           </div>
           <div class="panel stat-card accent">
             <span class="label">Integrity</span>
-            <strong>On-chain</strong>
-            <small>hash verified</small>
+            <strong id="balanceIntegrityState">Not checked</strong>
+            <small id="balanceIntegrityHint">Verify the current balance against its checkpoint</small>
+            <button id="verifyBalance" type="button" class="ghost-button">Verify balance</button>
           </div>
         </div>
 
@@ -243,6 +244,19 @@
         </div>
 
         <div class="panel admin-logs">
+          <h3>Approve a balance baseline</h3>
+          <p>After reconciling the account, approve its current balance. This creates a new audit event; it does not repair past transactions. Wait for blockchain confirmation before transferring.</p>
+          <form id="baselineForm" class="form-grid">
+            <label>Account ID<input id="baselineAccount" required /></label>
+            <label>Reconciled balance (VND)<input id="baselineAmount" type="number" min="0" step="1" required /></label>
+            <label>Reason<input id="baselineReason" minlength="10" maxlength="500" required /></label>
+            <label><input id="baselineConfirm" type="checkbox" required /> I have reconciled and approve this opening/replacement baseline.</label>
+            <button type="submit" class="primary-button">Approve baseline</button>
+          </form>
+          <div id="baselineStatus" class="status" aria-live="polite"></div>
+        </div>
+
+        <div class="panel admin-logs">
           <div class="section-head section-head-row">
             <div>
               <h3>Audit activity</h3>
@@ -308,6 +322,6 @@
 
   <script src="js/config.js?v=render-sepolia-2"></script>
   <script src="js/wallet.js?v=wallet-config-2"></script>
-  <script src="js/app.js?v=audit-queue-1"></script>
+  <script src="js/app.js?v=chain-checkpoint-2"></script>
 </body>
 </html>

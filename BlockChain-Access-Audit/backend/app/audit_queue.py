@@ -2,15 +2,19 @@
 from datetime import datetime, timedelta, timezone
 
 
-def process_batch(store, record, convert, hash_event):
+def process_batch(store, record, convert, hash_event, authenticate=None):
     current = datetime.now(timezone.utc)
     for row in store.pending_audit_events(current.isoformat(timespec="seconds")):
         event_id = row["event_id"]
-        event = convert(row)
         # Do not anchor data that changed while waiting in the queue.
-        if hash_event(event) != row["data_hash"]:
+        try:
+            event = convert(row)
+            valid = hash_event(event) == row["data_hash"] and (authenticate is None or authenticate(row))
+        except (KeyError, TypeError, ValueError):
+            valid = False
+        if not valid:
             store.save_audit_event(event_id, {
-                "blockchain_status": "failed", "anchor_error": "Audit hash changed before anchoring",
+                "blockchain_status": "failed", "anchor_error": "Audit hash/signature invalid before anchoring; admin review required",
             })
             continue
         event["submittedTxHash"] = row.get("anchor_submitted_tx_hash")

@@ -14,6 +14,7 @@ def queued(monkeypatch):
     store.reserve_id.return_value = 123
     monkeypatch.setattr(main, "DATABASE_BACKEND", "firestore")
     monkeypatch.setattr(main, "BLOCKCHAIN_ENABLED", True)
+    monkeypatch.setattr(main, "BLOCKCHAIN_PRIVATE_KEY", "local-test-secret")
     monkeypatch.setattr(main, "firestore_store", lambda: store)
     sender = MagicMock(side_effect=RuntimeError("RPC unavailable"))
     monkeypatch.setattr(main, "record_on_blockchain", sender)
@@ -96,10 +97,28 @@ def test_login_succeeds_while_audit_broadcast_is_unavailable(queued, monkeypatch
 def test_verify_pending_event_is_explicitly_local_only(queued, monkeypatch):
     store, _, _, row = queued
     store.get_audit_event.return_value = row
-    monkeypatch.setattr(main, "get_current_user", lambda _: {"role": "AUDITOR"})
+    monkeypatch.setattr(main, "get_current_user", lambda _: {"role": "AUDITOR", "wallet_address": "test"})
+    monkeypatch.setattr(main, "chain_reader", lambda *_: None)
+    monkeypatch.setattr(main, "read_chain_audit", lambda *_: None)
     result = main.verify_integrity({"eventId": 123}, "Bearer token")
     assert result["onChainVerified"] is None
     assert "no on-chain verification yet" in result["message"]
+
+
+def test_rehashing_pending_event_cannot_trick_worker(queued):
+    store, sender, _, row = queued
+    row["resource"] = "changed"
+    row["data_hash"] = main.event_data_hash(main.event_dict(row))
+    process_batch(store, sender, main.event_dict, main.event_data_hash, authenticate=main.authentic_outbox_event)
+    sender.assert_not_called()
+    assert store.save_audit_event.call_args.args[1]["blockchain_status"] == "failed"
+
+
+def test_signed_pending_event_can_be_anchored(queued):
+    store, _, _, _ = queued
+    sender = MagicMock(return_value={"txHash": "0x1234", "blockNumber": 4, "logIndex": 0})
+    process_batch(store, sender, main.event_dict, main.event_data_hash, authenticate=main.authentic_outbox_event)
+    sender.assert_called_once()
 
 
 def test_disabled_auditing_is_not_enqueued(queued):

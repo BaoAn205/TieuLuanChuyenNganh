@@ -1,5 +1,86 @@
 # Attack demo scenarios
 
+## Demo checkpoint đối chiếu blockchain trên bản đã host
+
+Chỉ dùng tài khoản và dữ liệu demo của bạn. Bộ test tự động local không truy cập
+Firestore/Sepolia. Các bước live dưới đây chỉ thao tác một checkpoint/giao dịch,
+không chạy vòng lặp và không refresh liên tục.
+
+### Chuẩn bị sau deploy
+
+1. Push backend lên `backup2`, chờ Render Live; deploy Firebase Hosting và tải lại
+   bằng Ctrl+Shift+R. Dùng một backend process cho signer, `BLOCKCHAIN_ENABLED=true`.
+   Contract/index đang có vẫn sử dụng được.
+2. Đối soát số dư của hai tài khoản demo trước khi thử. Giao dịch cũ tạo từ số dư
+   sai không tự được sửa. Đừng khôi phục riêng số dư tài khoản gửi nếu đã phát
+   sinh giao dịch tiếp theo: cần đối soát cả tài khoản nhận và các giao dịch.
+3. Nếu thiếu checkpoint tin cậy, đăng nhập Admin và dùng **Approve a balance
+   baseline**: nhập account ID, số dư đã đối soát, lý do và xác nhận. Thao tác này
+   tạo bằng chứng Admin phê duyệt mốc mới; không sửa lịch sử hay số dư.
+4. Chờ baseline neo xong. Trong Audit, nhập account ID và bấm **Verify current
+   balance**: cần `ONCHAIN_MATCH`. Khi pending, chờ worker đến lượt rồi kiểm tra
+   lại một lần; không tạo thêm transfer để vượt pending.
+
+### A. Luồng hợp lệ
+
+Chuyển một khoản nhỏ qua giao diện. Event `TRANSFER` mới ban đầu là `PENDING`.
+Trước khi worker neo, chuyển tiếp cùng tài khoản bị chặn `409 CHECKPOINT_PENDING`.
+Sau xác nhận, Verify event và Verify current balance phải là `ONCHAIN_MATCH`.
+Ghi lại event ID và các snapshot `after` của hai tài khoản.
+
+### B. Sửa số dư, không bấm Verify rồi chuyển ngay
+
+Trong Firestore, chỉ tăng `balance` tài khoản gửi một lượng nhỏ. Gửi transfer một
+lần: phải bị `409`, không tạo giao dịch/số dư mới. Lặp lại sau khi đổi cả
+`balance` và `audited_balance` thành cùng giá trị sai: vẫn bị chặn vì snapshot đã
+neo ghi số dư khác. Verify current balance báo `MISMATCH`.
+
+Khôi phục chính xác hai trường số dư theo snapshot đã ghi, khi chưa có giao dịch
+thành công khác. Verify current balance trở lại `ONCHAIN_MATCH`.
+
+### C. Sửa audit và tự tính lại hash Firestore
+
+Chọn event demo đã neo (không dùng pending), ghi lại resource gốc trong Details.
+Từ thư mục backend, với credential Admin SDK của dự án đã cấu hình:
+
+```powershell
+$demoEventId = [int](Read-Host "Event ID demo da neo")
+$originalResource = Read-Host "Resource goc trong Details"
+.\.venv\Scripts\python.exe .\tamper_data.py --event-id $demoEventId --resource ATTACK-DEMO --rehash --confirm
+```
+
+Verify đúng event: local hash có thể MATCH nhưng `onChainVerified=false` và
+`integrityStatus=MISMATCH`. Nếu là checkpoint hiện tại, transfer cũng bị chặn:
+hash người sửa tự tính không thay đổi được hash trong contract.
+
+Khôi phục (chỉ khi các trường khác của event vẫn giữ nguyên):
+
+```powershell
+.\.venv\Scripts\python.exe .\tamper_data.py --event-id $demoEventId --resource $originalResource --rehash --confirm
+```
+
+Verify lại cần `ONCHAIN_MATCH`. Script mỗi lần chỉ đọc/ghi một audit document;
+không thay đổi transaction hoặc account balance.
+
+### D. Sửa event khi còn pending
+
+Đổi resource của một event pending và tính lại hash như kịch bản C. Worker kiểm
+tra chữ ký outbox, phải đánh dấu `failed`, không neo bản bị sửa. Event không có
+bằng chứng on-chain không được trình bày là `ONCHAIN_MATCH`.
+
+### E. Phân quyền và RPC
+
+Customer thử endpoint phê duyệt baseline hoặc kiểm tra tài khoản người khác phải
+nhận `403`. RPC mất kết nối thì Verify/transfer trả `503`, không tự kết luận
+MATCH/MISMATCH từ lỗi mạng. Không tắt RPC production để thử; bộ test local mô
+phỏng trường hợp này.
+
+Giới hạn demo: không chứng minh số dư đầu vào Admin phê duyệt là đúng nghiệp vụ,
+không chống signer/Admin bị chiếm quyền, và chưa chống rollback toàn bộ account
+head về một checkpoint lịch sử hợp lệ. Để chống rollback đó cần account head
+độc lập trên chain. Các event cũ vẫn có thể hợp lệ dù số dư đã thay đổi do giao
+dịch hợp lệ mới; kiểm tra số dư hiện tại bằng endpoint/nút riêng.
+
 Các kịch bản dưới đây mô phỏng tấn công có kiểm soát trên ứng dụng local và tài khoản demo. Không dùng với tài khoản hoặc dữ liệu thật. Các lệnh API chỉ gửi request tới `127.0.0.1:8000`.
 
 ## Kịch bản demo xuyên suốt: phát hiện truy cập đáng ngờ và kiểm tra bằng chứng

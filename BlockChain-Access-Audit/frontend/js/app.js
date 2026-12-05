@@ -47,6 +47,9 @@ function status(message, type = '', target = '#loginStatus') {
 }
 
 async function refresh() {
+  $('#balanceAuditState').textContent = 'Not checked';
+  $('#balanceIntegrityState').textContent = 'Not checked';
+  $('#balanceIntegrityHint').textContent = 'Verify the current balance against its checkpoint';
   const account = await callApi(`/api/accounts/${currentUser.user_id}`);
   const total = Number(account.accounts[0]?.balance || 0);
   $('#balance').textContent = `${total.toLocaleString()} đ`;
@@ -255,10 +258,11 @@ async function verifyEvent(eventId, button) {
       method: 'POST',
       body: JSON.stringify({ eventId: Number(eventId) }),
     });
-    button.textContent = result.verified ? (result.onChainVerified === true ? 'Match' : 'Local match') : 'Mismatch';
-    button.className = `verify-button ${result.verified ? 'verified' : 'invalid'}`;
+    button.textContent = result.integrityStatus === 'PENDING' ? 'Pending' : result.verified ? (result.onChainVerified === true ? 'On-chain match' : 'Local only') : 'Mismatch';
+    button.className = `verify-button ${result.verified && result.onChainVerified === true ? 'verified' : !result.verified ? 'invalid' : ''}`;
+    button.disabled = false;
     $('#adminStatus').textContent = result.message;
-    $('#adminStatus').className = `status ${result.verified ? 'success' : 'error'}`;
+    $('#adminStatus').className = `status ${!result.verified ? 'error' : result.onChainVerified === true ? 'success' : ''}`;
   } catch (error) {
     button.disabled = false;
     button.textContent = 'Retry';
@@ -442,7 +446,7 @@ $('#createCustomerForm').addEventListener('submit', async (event) => {
         initialBalance: Number($('#newCustomerBalance').value),
       }),
     });
-    output.textContent = `Created ${result.user.user_id} with account ${result.account.account_id}.`;
+    output.textContent = `Created ${result.user.user_id} with account ${result.account.account_id}.${result.audit ? ` Opening baseline #${result.audit.eventId}: wait for blockchain confirmation before transferring.` : ''}`;
     output.className = 'status success';
     form.reset();
     $('#newCustomerBalance').value = '0';
@@ -555,3 +559,38 @@ async function restoreSession() {
 }
 
 restoreSession();
+
+$('#verifyBalance').addEventListener('click', async () => {
+  const button = $('#verifyBalance');
+  button.disabled = true;
+  try {
+    const result = await callApi(`/api/accounts/${encodeURIComponent($('#fromAccountDisplay').textContent)}/integrity`);
+    $('#balanceAuditState').textContent = result.integrityStatus;
+    $('#balanceIntegrityState').textContent = result.integrityStatus;
+    $('#balanceIntegrityHint').textContent = `${result.message} (checked ${new Date().toLocaleTimeString()})`;
+  } catch (error) {
+    $('#balanceAuditState').textContent = 'Unavailable';
+    $('#balanceIntegrityState').textContent = 'Unavailable';
+    $('#balanceIntegrityHint').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('#baselineForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = event.target.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const result = await callApi(`/api/admin/accounts/${encodeURIComponent($('#baselineAccount').value.trim())}/checkpoint`, {
+      method: 'POST', body: JSON.stringify({approvedBalance: Number($('#baselineAmount').value),
+        reason: $('#baselineReason').value.trim(), confirm: $('#baselineConfirm').checked}),
+    });
+    status(`${result.message}. Event #${result.audit.eventId}`, 'success', '#baselineStatus');
+    $('#baselineConfirm').checked = false;
+  } catch (error) {
+    status(error.message, 'error', '#baselineStatus');
+  } finally {
+    button.disabled = false;
+  }
+});

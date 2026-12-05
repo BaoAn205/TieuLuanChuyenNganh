@@ -11,6 +11,8 @@ Base URL: `http://127.0.0.1:8000`. Protected endpoints require `Authorization: B
 | `POST` | `/api/logout` | Authenticated | Audit `LOGOUT`, revoke current session |
 | `PATCH` | `/api/profile` | Authenticated | Update own display name, audit `CHANGE_PROFILE` |
 | `GET` | `/api/accounts/{user_id}` | Own user; ADMIN/STAFF may access another user | Return account(s), audit `VIEW_ACCOUNT` |
+| `GET` | `/api/accounts/{account_id}/integrity` | Account owner or ADMIN/STAFF/AUDITOR | Check current balance against a checkpoint verified directly on-chain |
+| `POST` | `/api/admin/accounts/{account_id}/checkpoint` | ADMIN only | Approve a reconciled current balance as a new, audited baseline; does not change balance |
 | `GET` | `/api/beneficiaries/{account_id}` | Authenticated | Resolve recipient account name and bank |
 | `GET` | `/api/transactions/{user_id}` | Own user; ADMIN/STAFF may access another user | Return simulated transactions, audit `VIEW_TRANSACTION` |
 | `POST` | `/api/transactions/transfer` | Authenticated | Simulate an internal transfer and audit `TRANSFER` |
@@ -51,6 +53,10 @@ Audit logs return both `logs` and `events` arrays for compatibility. Each event 
 
 When the event is on-chain, it also includes `blockchainBlockNumber` and `blockchainLogIndex`; the receipt's `AuditRecorded` log is matched by event ID before saving. `/api/audit/logs` accepts `userId`, `sourceIp`, `role`, `action`, `from`, `to`, and `blockchainStatus=recorded|offchain` query parameters. Customer access is limited to `/api/audit/my-logs` and owned event detail.
 
-Integrity verification returns `verified`, `message`, `storedHash`, `recalculatedHash`, `onChainVerified`, and the event. `onChainVerified` is `null` for records without an on-chain transaction.
+Integrity verification returns `verified` (local/overall checks), `integrityStatus`, `auditHashMatch`, `balanceMatch`, `balanceScope`, `transactionMatch`, `onChainVerified`, and the event. `integrityStatus` is `ONCHAIN_MATCH`, `PENDING`, `LOCAL_ONLY`, or `MISMATCH`. Never infer an on-chain match from `verified` alone. Contract storage is checked even if Firestore's tx hash/status was removed; RPC failures return 503 rather than a false tampering verdict. Historical event checks do not claim to verify a current balance superseded by a newer event; use the account integrity endpoint for that.
+
+In Firestore mode with blockchain enabled, transfers require both accounts' referenced checkpoints to match their balances and immutable contract hashes. Missing/pending checkpoints return 409; RPC failure returns 503. The Firestore transaction revalidates the proofs before writes. Transfers return a pending audit, and another transfer involving those balances must wait for anchoring.
+
+Admin baseline request: `{"approvedBalance":10000,"reason":"Reconciled demo opening balance","confirm":true}`. The approved amount must equal the current balance. The endpoint stores a new audit and checkpoint pointer atomically. It neither repairs past transactions nor automatically decides the correct balance. Baseline authority is the authenticated Admin.
 
 The transfer and banking endpoints are for demonstration only; they do not move real money.

@@ -20,6 +20,37 @@ audit transaction trong request. Firestore vẫn cần hoạt động.
 Chuyển tiền vẫn bắt buộc kiểm tra số dư/checkpoint. Giao dịch và audit pending
 được commit trong cùng Firestore transaction trước khi worker neo blockchain.
 
+Trước khi chuyển tiếp, backend kiểm tra snapshot `after` của cả hai tài khoản,
+tính lại hash và gọi contract `auditExists`/`verifyAudit`. Khi bật blockchain,
+checkpoint chưa neo trả `409 CHECKPOINT_PENDING`; dữ liệu không khớp trả `409`;
+RPC không truy cập được trả `503`, không kết luận MATCH hay cho chuyển tiếp.
+Trong Firestore transaction, backend đọc lại đúng checkpoint/hash đã kiểm tra
+để chặn thay đổi dữ liệu giữa bước RPC và bước commit. Snapshot mới chứa
+`previousEventId` và `previousDataHash` để truy vết liên kết.
+
+Tài khoản mới có event `ADMIN_ACCESS / BALANCE_BASELINE` do Admin phê duyệt,
+được lưu cùng user/account và chờ neo. Tài khoản cũ thiếu checkpoint hợp lệ phải
+được đối soát; Admin dùng form **Approve a balance baseline** để nhập số dư đã
+xác nhận và lý do. API không tự sửa số dư, không tự tin số dư Firestore. Đây là
+một quyết định của Admin được ghi audit, không chứng minh lịch sử cũ đúng.
+
+Worker kiểm tra chữ ký HMAC của outbox trước khi neo, nên sửa event và tính lại
+hash khi đang pending không đủ để hợp thức hóa dữ liệu. Có thể đặt
+`AUDIT_SIGNING_SECRET`; mặc định dùng secret signer backend (không gửi cho client).
+Giữ secret ổn định. Pending event từ phiên bản chưa có chữ ký bị đánh dấu failed,
+cần Admin xem xét; không tự ký lại dữ liệu cũ. Event đã neo vẫn xác minh được.
+
+Không cần deploy lại contract; dùng các hàm đọc của `AccessAndAudit` hiện có.
+Mỗi lần chuyển đọc tối đa hai checkpoint event ở preflight và đọc lại chúng
+trong transaction, không quét collection. Account integrity chỉ kiểm tra khi bấm
+nút, không polling và không tạo audit giao dịch mới.
+
+Phạm vi tin cậy: blockchain chứng minh event khớp bản đã neo; Admin và backend
+signer là bên phê duyệt dữ liệu đầu vào. Cơ chế chưa duy trì account head mới
+nhất trong contract, nên không tuyên bố chống rollback toàn bộ trạng thái về
+một checkpoint lịch sử còn hợp lệ. Không dùng demo này để khẳng định chống
+signer/Admin bị chiếm quyền hoặc thực hiện thanh toán ngân hàng thật.
+
 Backend hiện dùng FastAPI và Firebase Admin SDK. Khi chạy theo cấu hình mặc định, dữ liệu ứng dụng được lưu trong **Firebase Cloud Firestore**; không cần PostgreSQL hoặc SQLite cho môi trường triển khai thông thường.
 
 Dockerfile chạy `uvicorn app.main:app`. `app.main` là entrypoint cần dùng để chạy/deploy backend hiện tại. SQLite code được giữ lại để integration tests dùng database tạm; không bật `DATABASE_BACKEND=sqlite` cho hệ thống Firestore đang triển khai.

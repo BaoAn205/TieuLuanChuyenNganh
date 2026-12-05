@@ -50,6 +50,11 @@
       <div class="filter-actions"><button class="primary" type="submit">Apply filters</button><button id="clearFilters" class="secondary" type="button">Clear</button></div>
     </form>
     <div id="auditWorkspace">
+      <form id="accountIntegrityForm" class="form-grid">
+        <label>Check current account balance<input id="integrityAccountId" placeholder="Account ID" required /></label>
+        <button type="submit" class="secondary">Verify current balance</button>
+      </form>
+      <div id="accountIntegrityStatus" class="status" aria-live="polite"></div>
       <div class="user-strip"><strong><span id="eventCount">0</span> Audit Events</strong><button id="refresh" class="secondary">Làm mới dữ liệu</button></div>
       <div id="status" class="status" aria-live="polite">Đăng nhập Auditor để xem và xác minh logs.</div>
       <div class="table-wrap">
@@ -64,6 +69,6 @@
 </dialog>
 <script src="js/config.js?v=render-sepolia-2"></script>
 <script src="js/wallet.js?v=wallet-config-2"></script>
-<script src="js/audit.js?v=audit-queue-1"></script>
+<script src="js/audit.js?v=chain-checkpoint-2"></script>
 </body>
 </html>

@@ -92,12 +92,32 @@ def save_user(user_id: str, values: dict[str, Any], *, merge: bool = True) -> No
     client().collection("users").document(user_id).set(values, merge=merge)
 
 
-def create_customer(user: dict[str, Any], account: dict[str, Any]) -> None:
+def create_customer(user: dict[str, Any], account: dict[str, Any], baseline: dict[str, Any] | None = None) -> None:
     database = client()
     batch = database.batch()
     batch.create(database.collection("users").document(user["user_id"]), user)
     batch.create(database.collection("accounts").document(account["account_id"]), account)
+    if baseline is not None:
+        batch.create(database.collection("audit_events").document(str(baseline["event_id"])), baseline)
     batch.commit()
+
+
+def establish_checkpoint(expected_account, event):
+    database = client()
+    account_ref = database.collection("accounts").document(expected_account["account_id"])
+    event_ref = database.collection("audit_events").document(str(event["event_id"]))
+
+    @transactional
+    def apply(tx):
+        snapshot = account_ref.get(transaction=tx)
+        current = snapshot.to_dict() if snapshot.exists else None
+        if (current is None or current.get("balance") != expected_account.get("balance")
+                or current.get("balance_audit_event_id") != expected_account.get("balance_audit_event_id")):
+            raise ValueError("Account changed during reconciliation; review again")
+        tx.create(event_ref, event)
+        tx.update(account_ref, {"audited_balance": current["balance"], "balance_audit_event_id": event["event_id"]})
+
+    apply(database.transaction())
 
 
 def get_session(token: str) -> dict[str, Any] | None:
@@ -269,6 +289,8 @@ def transfer_atomic(
     event: dict[str, Any],
     idempotency_key: str,
     request_hash: str,
+    validate_checkpoint=None,
+    checkpoint_proofs=None,
 ) -> dict[str, Any]:
     database = client()
     source_ref = database.collection("accounts").document(source_id)
@@ -301,6 +323,7 @@ def transfer_atomic(
         target_balance = float(target.get("balance", 0))
         if source_balance != expected_source_balance or target_balance != expected_target_balance:
             raise ValueError("Số dư đã thay đổi trong lúc xử lý; hãy tải lại và thử lại")
+        checkpoint_events = {}
         for account_id, balance, account in (
             (source_id, source_balance, source),
             (target_id, target_balance, target),
@@ -318,6 +341,36 @@ def transfer_atomic(
             if not math.isfinite(balance) or not math.isfinite(checkpoint) or balance != checkpoint:
                 raise ValueError(
                     f"Account {account_id} balance differs from its audited checkpoint; transfer rejected"
+                )
+            checkpoint_id = account.get("balance_audit_event_id")
+            proof = checkpoint_proofs.get(account_id) if checkpoint_proofs is not None else None
+            if checkpoint_proofs is not None and (proof is None or checkpoint_id != proof["eventId"]):
+                raise ValueError(f"Account {account_id} balance checkpoint changed during verification; retry")
+            if checkpoint_id is None:
+                # Only an explicit opening baseline may precede the first transfer.
+                opening = account.get("opening_balance")
+                if opening is None or float(opening) != balance:
+                    raise ValueError(f"Account {account_id} has no opening balance checkpoint; reconcile it first")
+                continue
+            checkpoint_id = int(checkpoint_id)
+            if checkpoint_id not in checkpoint_events:
+                snapshot = database.collection("audit_events").document(str(checkpoint_id)).get(
+                    transaction=transactional_context
+                )
+                if not snapshot.exists or validate_checkpoint is None:
+                    raise ValueError(f"Account {account_id} has a missing balance checkpoint audit event")
+                try:
+                    checkpoint_events[checkpoint_id] = validate_checkpoint(snapshot.to_dict())
+                except (KeyError, TypeError, ValueError) as error:
+                    raise ValueError(f"Account {account_id} has an invalid balance checkpoint audit event") from error
+            previous = checkpoint_events[checkpoint_id]
+            if proof is not None and previous["dataHash"] != proof["dataHash"]:
+                raise ValueError(f"Account {account_id} balance checkpoint hash changed after blockchain verification")
+            matches = [item for item in previous["details"].get("balanceSnapshots", [])
+                       if item.get("accountId") == account_id]
+            if len(matches) != 1 or float(matches[0]["after"]) != balance:
+                raise ValueError(
+                    f"Account {account_id} balance differs from its balance checkpoint audit snapshot; transfer rejected"
                 )
         if source.get("user_id") != user_id:
             raise PermissionError("Tài khoản nguồn không thuộc người dùng hiện tại")
