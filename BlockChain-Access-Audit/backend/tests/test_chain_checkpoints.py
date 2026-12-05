@@ -82,6 +82,17 @@ def test_pending_checkpoint_blocks_next_transfer(evidence):
     assert "CHECKPOINT_PENDING" in caught.value.detail
 
 
+def test_failed_checkpoint_requires_admin_review_not_waiting(evidence):
+    store, accounts, row, anchored, _ = evidence
+    anchored.clear()
+    row["blockchain_status"] = "failed"
+    with pytest.raises(HTTPException) as caught:
+        main.prepare_balance_checkpoints(store, accounts)
+    assert caught.value.status_code == 409
+    assert caught.value.detail.startswith("CHECKPOINT_FAILED")
+    assert main.account_integrity("SRC", "Bearer test")["integrityStatus"] == "ANCHOR_FAILED"
+
+
 def test_rpc_failure_is_unavailable_not_match_or_tampering(evidence):
     store, accounts, _, _, contract = evidence
     contract.functions.auditExists.side_effect = RuntimeError("RPC down")

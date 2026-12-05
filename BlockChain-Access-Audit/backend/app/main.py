@@ -423,6 +423,8 @@ def prepare_balance_checkpoints(store, accounts):
                 if reader is not None:
                     anchored = read_chain_audit(checkpoint_id, event["dataHash"], reader)
                     if anchored is None:
+                        if event.get("blockchainStatus") == "failed":
+                            raise HTTPException(409, "CHECKPOINT_FAILED: audit anchoring failed; an Admin must review and reconcile the account before approving a new baseline")
                         raise HTTPException(409, "CHECKPOINT_PENDING: wait for blockchain confirmation before another transfer")
                     if not anchored:
                         raise HTTPException(409, "CHECKPOINT_TAMPERED: audit hash differs from blockchain; transfer blocked")
@@ -1067,7 +1069,7 @@ def account_integrity(account_id: str, authorization: str | None = Header(defaul
         if error.status_code != 409:
             raise
         return {"verified": False, "accountId": account_id,
-                "integrityStatus": "PENDING" if str(error.detail).startswith("CHECKPOINT_PENDING") else "MISMATCH",
+                "integrityStatus": "PENDING" if str(error.detail).startswith("CHECKPOINT_PENDING") else "ANCHOR_FAILED" if str(error.detail).startswith("CHECKPOINT_FAILED") else "MISMATCH",
                 "message": error.detail}
     return {"verified": True, "accountId": account_id,
             "integrityStatus": "ONCHAIN_MATCH" if BLOCKCHAIN_ENABLED else "LOCAL_ONLY",
