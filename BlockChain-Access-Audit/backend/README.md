@@ -2,6 +2,17 @@
 
 ## Hàng đợi audit lên blockchain
 
+Yêu cầu chuyển tiền bị từ chối sau xác thực session tạo audit `TRANSFER/BLOCKED`
+off-chain, gồm reason code, category, IP, thời điểm, số tiền yêu cầu và checkpoint
+liên quan. Pending là WAITING; RPC lỗi là INFRASTRUCTURE; dữ liệu checkpoint
+không khớp là INTEGRITY. Đây là tín hiệu kiểm tra, không tự kết luận đã bị tấn công.
+Mỗi request bị chặn tạo một log, không gửi giao dịch Sepolia. Log chỉ thêm một
+counter allocation và một audit write, không đọc lại user/checkpoint để ghi log.
+Request chưa xác thực không tạo transfer audit. Nếu ghi audit lỗi, transfer vẫn
+bị chặn và response có `X-Audit-Recorded:false`; không giả vờ đã lưu log thành công.
+Giao diện hiển thị mã event từ `X-Audit-Event-Id` và có filter `Result=BLOCKED`.
+Filter vẫn áp dụng theo từng trang audit; dùng Load older audit events khi cần.
+
 Trong chế độ Firestore, API lưu audit với `blockchain_status=pending` trước khi
 trả response. Worker kiểm tra các event đến hạn mỗi phút, tối đa 5 event/lô;
 khi RPC lỗi, thời gian retry tăng dần đến tối đa một giờ. Cần deploy

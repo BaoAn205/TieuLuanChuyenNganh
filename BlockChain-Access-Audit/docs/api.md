@@ -27,6 +27,14 @@ Base URL: `http://127.0.0.1:8000`. Protected endpoints require `Authorization: B
 
 ## Request examples
 
+Authenticated denied transfer requests preserve their original 400/403/409/503
+status and detail, and return `X-Audit-Recorded:true` / `X-Audit-Event-Id` when
+the off-chain `TRANSFER/BLOCKED` event was saved. A logging failure returns
+`X-Audit-Recorded:false`; the transfer stays blocked. No token/password or raw
+request body is copied into the audit. `/api/audit/logs?result=BLOCKED&action=TRANSFER`
+filters these logs within each page. Verifying a BLOCKED event verifies the log's
+integrity; it does not imply a transfer succeeded.
+
 Login:
 
 ```json

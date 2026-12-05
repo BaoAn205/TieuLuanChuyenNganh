@@ -36,7 +36,11 @@ async function callApi(path, options = {}) {
 	} catch {
 		data = { detail: responseText || `API returned HTTP ${response.status}` };
 	}
-	if (!response.ok) throw new Error(data.detail || 'Request failed');
+    if (!response.ok) {
+        const auditId = response.headers.get('X-Audit-Event-Id');
+        const auditNote = auditId ? ` (Audit #${auditId})` : response.headers.get('X-Audit-Recorded') === 'false' ? ' (Audit logging unavailable)' : '';
+        throw new Error(`${data.detail || 'Request failed'}${auditNote}`);
+    }
 	return data;
 }
 
@@ -47,6 +51,7 @@ function activeFilters() {
 		sourceIp: $('#filterSourceIp').value.trim(),
 		role: $('#filterRole').value,
 		action: $('#filterAction').value,
+        result: $('#filterResult').value,
 		blockchainStatus: $('#filterChain').value,
 	};
 	for (const [key, value] of Object.entries(values)) {
@@ -67,7 +72,7 @@ function renderEvents(events) {
 			<td>${escapeHtml(event.role)}</td>
 			<td>${escapeHtml(event.action)}</td>
 			<td>${escapeHtml(event.resource)}</td>
-			<td>${escapeHtml(event.result)}</td>
+            <td>${escapeHtml(event.result)}${event.details?.reasonCode ? `<small>${escapeHtml(event.details.reasonCode)} / ${escapeHtml(event.details.category)}</small>` : ''}</td>
 			<td>${escapeHtml(event.timestamp)}</td>
 			<td>${event.blockchainTxHash
 				? `<code title="${escapeHtml(event.blockchainTxHash)}">${escapeHtml(event.blockchainTxHash.slice(0, 12))}…</code><small>Block ${event.blockchainBlockNumber} · log ${event.blockchainLogIndex}</small>`

@@ -36,7 +36,11 @@ async function callApi(path, options = {}) {
   } catch {
     data = { detail: responseText || `API returned HTTP ${response.status}` };
   }
-  if (!response.ok) throw new Error(data.detail || 'Request failed');
+  if (!response.ok) {
+    const auditId = response.headers.get('X-Audit-Event-Id');
+    const auditNote = auditId ? ` (Audit #${auditId})` : response.headers.get('X-Audit-Recorded') === 'false' ? ' (Audit logging unavailable)' : '';
+    throw new Error(`${data.detail || 'Request failed'}${auditNote}`);
+  }
   return data;
 }
 
@@ -117,7 +121,7 @@ async function loadAdminLogs() {
             <td>${escapeHtml(event.userId)}<small>${escapeHtml(event.role)}</small></td>
             <td>${escapeHtml(event.action)}</td>
             <td>${escapeHtml(event.resource)}</td>
-            <td>${escapeHtml(event.result)}</td>
+            <td>${escapeHtml(event.result)}${event.details?.reasonCode ? `<small>${escapeHtml(event.details.reasonCode)}</small>` : ''}</td>
             <td>${event.blockchainTxHash ? `<code title="${escapeHtml(event.blockchainTxHash)}">${escapeHtml(event.blockchainTxHash.slice(0, 12))}…</code><small>Block ${escapeHtml(event.blockchainBlockNumber)} · log ${escapeHtml(event.blockchainLogIndex)}</small>` : 'Not recorded'}</td>
             <td><button class="verify-button" type="button" data-event-id="${event.eventId}">Verify</button><button class="verify-button" type="button" data-detail-id="${event.eventId}">Details</button></td>
           </tr>

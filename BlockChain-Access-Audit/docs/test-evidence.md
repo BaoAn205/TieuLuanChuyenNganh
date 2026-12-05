@@ -23,8 +23,8 @@ The automated browser UI check confirmed the filter controls load at mobile widt
 4. Customer access denied for another user's audit detail, while their own audit remains available.
 # Verification run: 2026-12-05
 
-`backend/.venv/Scripts/python.exe -m pytest tests -q --tb=short`: **59 passed**.
-49 isolated tests use mock Firestore/RPC; 10 integration tests deploy the actual
+`backend/.venv/Scripts/python.exe -m pytest tests -q --tb=short`: **73 passed**.
+63 isolated tests use mock Firestore/RPC; 10 integration tests deploy the actual
 `AccessAndAudit` contract to a disposable Ganache node and use temporary SQLite.
 No production Firestore reads/writes or Sepolia transactions were made.
 
@@ -35,6 +35,12 @@ is removed; admin baseline authorization, including revoked on-chain role;
 outbox hash/signature validation; RPC failure; session isolation and replay;
 normal transfer/audit verification. JavaScript syntax checks and `git diff --check`
 passed. Hosted browser flows have not been rerun after these changes.
+
+Blocked-transfer coverage includes all reason categories, off-chain persistence,
+absence of credentials in audit payloads, checkpoint links, original HTTP error
+preservation, exposed event-ID response headers, result filtering, and failure
+to persist an audit without allowing the transfer. A BLOCKED log's valid hash
+does not imply the underlying transfer succeeded.
 
 Live demonstration and recovery instructions: [attack-demos.md](attack-demos.md),
 section "Demo checkpoint đối chiếu blockchain trên bản đã host".

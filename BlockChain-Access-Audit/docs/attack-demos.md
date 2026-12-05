@@ -30,6 +30,14 @@ Ghi lại event ID và các snapshot `after` của hai tài khoản.
 
 ### B. Sửa số dư, không bấm Verify rồi chuyển ngay
 
+Sau khi bị chặn, ghi lại mã `Audit #...` trong thông báo lỗi. Trên Audit chọn
+`Action=TRANSFER`, `Result=BLOCKED` và Apply filters. Dòng mới chứa mã nguyên nhân,
+category, IP và thời điểm; Details có checkpoint ID và `transactionCreated=false`.
+`INTEGRITY` là dấu hiệu cần điều tra; `WAITING` chỉ chờ neo, `INFRASTRUCTURE` là
+lỗi RPC. Không cần gửi các log này lên Sepolia. Verify log chặn chỉ kiểm tra
+log còn nguyên vẹn, không xác nhận giao dịch thành công. Mỗi lần bấm thử tạo
+một log nên không chạy vòng lặp để giữ quota Firestore.
+
 Trong Firestore, chỉ tăng `balance` tài khoản gửi một lượng nhỏ. Gửi transfer một
 lần: phải bị `409`, không tạo giao dịch/số dư mới. Lặp lại sau khi đổi cả
 `balance` và `audited_balance` thành cùng giá trị sai: vẫn bị chặn vì snapshot đã

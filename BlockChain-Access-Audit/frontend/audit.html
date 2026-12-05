@@ -43,6 +43,7 @@
       <label>User ID<input id="filterUser" /></label>
       <label>Source IP<input id="filterSourceIp" inputmode="decimal" placeholder="127.0.0.1" /></label>
       <label>Role<select id="filterRole"><option value="">All roles</option><option>ADMIN</option><option>STAFF</option><option>AUDITOR</option><option>CUSTOMER</option><option>ANONYMOUS</option></select></label>
+      <label>Result<select id="filterResult"><option value="">All results</option><option>SUCCESS</option><option>BLOCKED</option><option>FAILURE</option></select></label>
       <label>Action<select id="filterAction"><option value="">All actions</option><option>LOGIN</option><option>LOGOUT</option><option>VIEW_ACCOUNT</option><option>VIEW_TRANSACTION</option><option>TRANSFER</option><option>CHANGE_PROFILE</option><option>ADMIN_ACCESS</option></select></label>
       <label>From<input id="filterFrom" type="datetime-local" /></label>
       <label>To<input id="filterTo" type="datetime-local" /></label>
@@ -69,6 +70,6 @@
 </dialog>
 <script src="js/config.js?v=render-sepolia-2"></script>
 <script src="js/wallet.js?v=wallet-config-2"></script>
-<script src="js/audit.js?v=chain-checkpoint-2"></script>
+<script src="js/audit.js?v=blocked-transfer-1"></script>
 </body>
 </html>

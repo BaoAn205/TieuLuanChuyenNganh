@@ -613,7 +613,8 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
               resource: str, result: str, details: dict[str, Any],
               source_ip: str = "127.0.0.1", *,
               role_override: str | None = None,
-              record_blockchain: bool = True) -> dict[str, Any]:
+              record_blockchain: bool = True,
+              risk_level: str = "UNASSESSED") -> dict[str, Any]:
     if use_firestore():
         store = firestore_store()
         user = store.get_user(user_id) if role_override is None else None
@@ -626,7 +627,7 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
             "eventId": store.reserve_id("audit_event_id"), "userId": user_id,
             "role": role, "action": action, "resource": resource,
             "timestamp": now(), "sourceIp": source_ip or "unknown",
-            "result": result, "riskLevel": "UNASSESSED", "dataHash": "",
+            "result": result, "riskLevel": risk_level, "dataHash": "",
             "hashVersion": 2, "blockchainTxHash": None,
             "blockchainBlockNumber": None, "blockchainLogIndex": None,
             "details": details,
@@ -667,12 +668,12 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
          blockchain_log_index, details)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (user_id, role, action, resource, timestamp, source_ip,
-         result, "UNASSESSED", "0" * 64, 2, None, None, None, json.dumps(details)),
+         result, risk_level, "0" * 64, 2, None, None, None, json.dumps(details)),
     )
     event = {
         "eventId": cursor.lastrowid, "userId": user_id, "role": role,
         "action": action, "resource": resource, "timestamp": timestamp,
-        "sourceIp": source_ip, "result": result, "riskLevel": "UNASSESSED",
+        "sourceIp": source_ip, "result": result, "riskLevel": risk_level,
         "dataHash": "", "hashVersion": 2, "blockchainTxHash": None,
         "blockchainBlockNumber": None, "blockchainLogIndex": None, "details": details,
     }
@@ -1186,6 +1187,69 @@ def transfer_replay_response(
     }
 
 
+def blocked_transfer_reason(error):
+    detail = str(error.detail)
+    lower = detail.lower()
+    for code, category, risk in (
+        ("CHECKPOINT_PENDING", "WAITING", "LOW"),
+        ("CHECKPOINT_FAILED", "OPERATIONAL", "MEDIUM"),
+        ("CHECKPOINT_TAMPERED", "INTEGRITY", "HIGH"),
+        ("BALANCE_CHECKPOINT_INVALID", "INTEGRITY", "HIGH"),
+    ):
+        if detail.startswith(code):
+            return code, category, risk
+    if error.status_code == 503:
+        return "BLOCKCHAIN_UNAVAILABLE", "INFRASTRUCTURE", "LOW"
+    if error.status_code == 403:
+        return "ACCESS_DENIED", "ACCESS_CONTROL", "HIGH"
+    if "changed" in lower:
+        return "CHECKPOINT_CHANGED", "CONCURRENCY", "LOW"
+    if "checkpoint" in lower:
+        return "BALANCE_CHECKPOINT_INVALID", "INTEGRITY", "HIGH"
+    if "idempotency" in lower:
+        return "IDEMPOTENCY_CONFLICT", "VALIDATION", "LOW"
+    return "TRANSFER_REJECTED", "VALIDATION", "LOW"
+
+
+def audit_blocked_transfer(user, payload, request, error, context):
+    code, category, risk = blocked_transfer_reason(error)
+    amount = payload.get("amount")
+    amount = amount if isinstance(amount, (int, float)) and not isinstance(amount, bool) and math.isfinite(amount) else None
+    # Allowlist fields: never persist arbitrary request bodies, tokens or passwords.
+    details = {
+        "reasonCode": code, "category": category, "httpStatus": error.status_code,
+        "reason": {
+            "CHECKPOINT_PENDING": "Waiting for checkpoint confirmation on blockchain",
+            "CHECKPOINT_FAILED": "Checkpoint anchoring failed; Admin review required",
+            "CHECKPOINT_TAMPERED": "Checkpoint hash differs from immutable blockchain evidence",
+            "BALANCE_CHECKPOINT_INVALID": "Balance checkpoint is missing, invalid or does not match",
+            "BLOCKCHAIN_UNAVAILABLE": "Cannot verify integrity while blockchain RPC is unavailable",
+            "ACCESS_DENIED": "Actor is not allowed to transfer from the requested account",
+            "CHECKPOINT_CHANGED": "Checkpoint changed while the request was being verified",
+            "IDEMPOTENCY_CONFLICT": "Request key was reused for different transfer data",
+            "TRANSFER_REJECTED": "Transfer request failed validation",
+        }[code],
+        "requestedAmount": amount,
+        "attemptedUserId": str(payload.get("userId", ""))[:128],
+        "toAccount": str(payload.get("toAccount", ""))[:128],
+        "checkpoints": context.get("checkpoints", []),
+        "transactionCreated": False,
+    }
+    connection = None if use_firestore() else connect()
+    try:
+        event = add_event(
+            connection, user["user_id"], "TRANSFER", details["toAccount"] or "transfer-request",
+            "BLOCKED", details, request_ip(request), role_override=user["role"],
+            record_blockchain=False, risk_level=risk,
+        )
+        if connection is not None:
+            connection.commit()
+        return event
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 @app.post("/api/transactions/transfer")
 def transfer(
     payload: dict[str, Any],
@@ -1193,8 +1257,23 @@ def transfer(
     authorization: str | None = Header(default=None),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
-    user_id, target_id, amount = payload.get("userId"), payload.get("toAccount"), payload.get("amount")
     current_user = get_current_user(authorization)
+    context = {}
+    try:
+        return execute_transfer(payload, request, current_user, idempotency_key, context)
+    except HTTPException as error:
+        try:
+            event = audit_blocked_transfer(current_user, payload, request, error, context)
+            error.headers = {**(error.headers or {}), "X-Audit-Recorded": "true", "X-Audit-Event-Id": str(event["eventId"])}
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Could not persist blocked-transfer audit")
+            error.headers = {**(error.headers or {}), "X-Audit-Recorded": "false"}
+        raise
+
+
+def execute_transfer(payload, request, current_user, idempotency_key, context):
+    user_id, target_id, amount = payload.get("userId"), payload.get("toAccount"), payload.get("amount")
     if user_id:
         ensure_user_access(current_user, user_id)
     if (not user_id or not target_id or isinstance(amount, bool)
@@ -1210,6 +1289,10 @@ def transfer(
         target = store.get_account(target_id)
         if source is None or target is None:
             raise HTTPException(400, "Source or destination account does not exist")
+        context["checkpoints"] = [
+            {"accountId": account["account_id"], "eventId": account.get("balance_audit_event_id")}
+            for account in (source, target)
+        ]
         if source["account_id"] == target_id:
             raise HTTPException(400, "Không thể chuyển tiền vào tài khoản nguồn")
         request_hash = transfer_request_hash(current_user["user_id"], source["account_id"], target_id, amount)
@@ -1362,6 +1445,7 @@ def events(
     source_ip: str | None = Query(default=None, alias="sourceIp"),
     role: str | None = None,
     action: str | None = None,
+    result: str | None = None,
     from_time: str | None = Query(default=None, alias="from"),
     to_time: str | None = Query(default=None, alias="to"),
     blockchain_status: str | None = Query(default=None, alias="blockchainStatus"),
@@ -1382,6 +1466,8 @@ def events(
             records = [row for row in records if row["role"] == role.upper()]
         if action:
             records = [row for row in records if row["action"] == action.upper()]
+        if result:
+            records = [row for row in records if row["result"] == result.upper()]
         if from_time:
             lower = normalize_filter_time(from_time)
             records = [row for row in records if row["timestamp"] >= lower]
@@ -1402,6 +1488,7 @@ def events(
         ("user_id", user_id), ("source_ip", source_ip),
         ("role", role.upper() if role else None),
         ("action", action.upper() if action else None),
+        ("result", result.upper() if result else None),
     ):
         if value:
             filters.append(f"{column} = ?")
@@ -1642,4 +1729,5 @@ app = CORSMiddleware(
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Audit-Recorded", "X-Audit-Event-Id"],
 )

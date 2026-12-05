@@ -162,6 +162,7 @@ def test_login_view_transfer_and_audit_log_e2e(client, local_chain, deployed_con
         json={"userId": "customer-001", "toAccount": "ACC-1001", "amount": 1000},
     )
     assert self_transfer.status_code == 400
+    assert self_transfer.headers["X-Audit-Recorded"] == "true"
 
     with main.connect() as connection:
         connection.execute(
@@ -311,6 +312,12 @@ def test_login_view_transfer_and_audit_log_e2e(client, local_chain, deployed_con
     assert verified.status_code == 200
     assert verified.json()["verified"] is True
     assert verified.json()["onChainVerified"] is True
+
+    blocked_logs = client.get("/api/audit/logs?action=TRANSFER&result=BLOCKED", headers=auditor_headers)
+    assert blocked_logs.status_code == 200
+    assert blocked_logs.json()["events"]
+    assert all(row["result"] == "BLOCKED" and row["action"] == "TRANSFER"
+               and row["blockchainTxHash"] is None for row in blocked_logs.json()["events"])
 
     transaction_id = transfer_event["details"]["transactionId"]
     with main.connect() as connection:
