@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import math
 import os
+import math
 from functools import lru_cache
 from typing import Any
 
@@ -300,22 +300,15 @@ def transfer_atomic(
             if audited_balance is None:
                 raise ValueError(
                     f"Account {account_id} has no trusted balance checkpoint; "
-                    "an administrator must reconcile and initialize it before transfers"
+                    "an administrator must reconcile it before transfers"
                 )
             try:
                 checkpoint = float(audited_balance)
             except (TypeError, ValueError) as error:
+                raise ValueError(f"Account {account_id} has an invalid balance checkpoint") from error
+            if not math.isfinite(balance) or not math.isfinite(checkpoint) or balance != checkpoint:
                 raise ValueError(
-                    f"Account {account_id} has an invalid balance checkpoint; transfer rejected"
-                ) from error
-            if (
-                not math.isfinite(balance)
-                or not math.isfinite(checkpoint)
-                or not math.isclose(balance, checkpoint, rel_tol=0, abs_tol=1e-6)
-            ):
-                raise ValueError(
-                    f"Account {account_id} balance differs from its audited checkpoint; "
-                    "transfer rejected until an administrator investigates and reconciles it"
+                    f"Account {account_id} balance differs from its audited checkpoint; transfer rejected"
                 )
         if source.get("user_id") != user_id:
             raise PermissionError("Tài khoản nguồn không thuộc người dùng hiện tại")

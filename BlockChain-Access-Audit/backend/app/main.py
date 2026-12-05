@@ -822,10 +822,7 @@ def create_customer(
         "password": hash_password(password), "wallet_address": Web3.to_checksum_address(wallet_address),
     }
     account_row = {
-        "account_id": account_id,
-        "user_id": user_id,
-        "balance": float(balance),
-        # The administrator-provided opening balance is the initial transfer checkpoint.
+        "account_id": account_id, "user_id": user_id, "balance": float(balance),
         "audited_balance": float(balance),
     }
     if use_firestore():
@@ -975,7 +972,8 @@ def transfer(
     current_user = get_current_user(authorization)
     if user_id:
         ensure_user_access(current_user, user_id)
-    if not user_id or not target_id or not isinstance(amount, (int, float)) or amount <= 0:
+    if (not user_id or not target_id or isinstance(amount, bool)
+            or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount <= 0):
         raise HTTPException(400, "userId, toAccount và amount hợp lệ là bắt buộc")
     if not idempotency_key or not 16 <= len(idempotency_key) <= 128:
         raise HTTPException(400, "A 16–128 character Idempotency-Key header is required")
@@ -1053,9 +1051,8 @@ def transfer(
         except PermissionError as error:
             raise HTTPException(403, str(error)) from error
         except ValueError as error:
-            error_message = str(error).lower()
             status_code = 409 if any(
-                marker in error_message
+                marker in str(error).lower()
                 for marker in ("idempotency key", "balance checkpoint", "audited checkpoint")
             ) else 400
             raise HTTPException(status_code, str(error)) from error
