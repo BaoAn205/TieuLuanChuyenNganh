@@ -1,5 +1,25 @@
 # Backend, Firestore và triển khai
 
+## Hàng đợi audit lên blockchain
+
+Trong chế độ Firestore, API lưu audit với `blockchain_status=pending` trước khi
+trả response. Worker kiểm tra các event đến hạn mỗi phút, tối đa 5 event/lô;
+khi RPC lỗi, thời gian retry tăng dần đến tối đa một giờ. Cần deploy
+`firestore.indexes.json` để tạo index `blockchain_status + anchor_due_at`.
+Worker chỉ đọc các event pending đến hạn, không quét toàn bộ collection.
+
+Chạy một process/replica backend cho mỗi signer. Nếu hosting ngủ, worker tiếp
+tục sau khi backend thức dậy. Tx hash được lưu ngay sau broadcast để tiếp tục
+chờ receipt sau restart. Event off-chain cũ không tự được thêm vào hàng đợi.
+
+`LOCAL MATCH` chỉ xác nhận kiểm tra dữ liệu local; chưa có xác minh on-chain.
+Sau khi worker ghi nhận receipt, refresh danh sách rồi Verify lại để kiểm tra
+blockchain. Login vẫn kiểm tra role bằng RPC; thay đổi này chỉ bỏ việc chờ gửi
+audit transaction trong request. Firestore vẫn cần hoạt động.
+
+Chuyển tiền vẫn bắt buộc kiểm tra số dư/checkpoint. Giao dịch và audit pending
+được commit trong cùng Firestore transaction trước khi worker neo blockchain.
+
 Backend hiện dùng FastAPI và Firebase Admin SDK. Khi chạy theo cấu hình mặc định, dữ liệu ứng dụng được lưu trong **Firebase Cloud Firestore**; không cần PostgreSQL hoặc SQLite cho môi trường triển khai thông thường.
 
 Dockerfile chạy `uvicorn app.main:app`. `app.main` là entrypoint cần dùng để chạy/deploy backend hiện tại. SQLite code được giữ lại để integration tests dùng database tạm; không bật `DATABASE_BACKEND=sqlite` cho hệ thống Firestore đang triển khai.

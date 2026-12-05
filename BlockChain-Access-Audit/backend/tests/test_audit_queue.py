@@ -1,0 +1,135 @@
+from unittest.mock import MagicMock
+
+import pytest
+from starlette.requests import Request
+
+from app import main
+from app.audit_queue import process_batch
+
+
+@pytest.fixture
+def queued(monkeypatch):
+    store = MagicMock()
+    store.get_user.return_value = {"role": "CUSTOMER"}
+    store.reserve_id.return_value = 123
+    monkeypatch.setattr(main, "DATABASE_BACKEND", "firestore")
+    monkeypatch.setattr(main, "BLOCKCHAIN_ENABLED", True)
+    monkeypatch.setattr(main, "firestore_store", lambda: store)
+    sender = MagicMock(side_effect=RuntimeError("RPC unavailable"))
+    monkeypatch.setattr(main, "record_on_blockchain", sender)
+    event = main.add_event(None, "customer", "LOGIN", "session", "SUCCESS", {})
+    row = store.save_audit_event.call_args.args[1]
+    store.reset_mock()
+    store.pending_audit_events.return_value = [row]
+    return store, sender, event, row
+
+
+def test_request_saves_pending_audit_without_calling_rpc(queued):
+    _, sender, event, row = queued
+    sender.assert_not_called()
+    assert event["blockchainStatus"] == row["blockchain_status"] == "pending"
+    assert row["blockchain_tx_hash"] is None
+    assert main.event_data_hash(main.event_dict(row)) == row["data_hash"]
+
+
+def test_worker_persists_submission_and_confirmation(queued):
+    store, _, _, _ = queued
+
+    def record(event, on_submitted):
+        on_submitted("0x1234")
+        return {"txHash": "0x1234", "blockNumber": 4, "logIndex": 0}
+
+    process_batch(store, record, main.event_dict, main.event_data_hash)
+    assert store.save_audit_event.call_args_list[0].args[1] == {"anchor_submitted_tx_hash": "0x1234"}
+    assert store.save_audit_event.call_args.args[1]["blockchain_status"] == "recorded"
+
+
+def test_rpc_failure_keeps_durable_pending_event_with_backoff(queued):
+    store, sender, _, row = queued
+    process_batch(store, sender, main.event_dict, main.event_data_hash)
+    retry = store.save_audit_event.call_args.args[1]
+    assert retry["anchor_attempts"] == 1
+    assert retry["anchor_due_at"] > row["anchor_due_at"]
+    assert "blockchain_status" not in retry  # remains pending
+
+
+def test_restart_passes_existing_tx_to_confirmation(queued):
+    store, _, _, row = queued
+    row["anchor_submitted_tx_hash"] = "0x1234"
+    sender = MagicMock(return_value={"txHash": "0x1234", "blockNumber": 4, "logIndex": 0})
+    process_batch(store, sender, main.event_dict, main.event_data_hash)
+    assert sender.call_args.args[0]["submittedTxHash"] == "0x1234"
+
+
+def test_tampered_queue_item_is_not_anchored(queued):
+    store, sender, _, row = queued
+    row["resource"] = "changed"
+    process_batch(store, sender, main.event_dict, main.event_data_hash)
+    sender.assert_not_called()
+    assert store.save_audit_event.call_args.args[1]["blockchain_status"] == "failed"
+
+
+def test_logout_revokes_session_without_waiting_for_blockchain(queued, monkeypatch):
+    store, sender, _, _ = queued
+    monkeypatch.setattr(main, "get_current_user", lambda _: {"user_id": "customer"})
+    request = Request({"type": "http", "client": ("127.0.0.1", 1)})
+    assert main.logout(request, "Bearer token") == {"status": "logged_out"}
+    store.delete_session.assert_called_once_with("token")
+    sender.assert_not_called()
+
+
+def test_login_succeeds_while_audit_broadcast_is_unavailable(queued, monkeypatch):
+    store, sender, _, _ = queued
+    store.get_user.return_value = {
+        "user_id": "customer", "full_name": "Demo", "role": "CUSTOMER",
+        "wallet_address": "demo-wallet", "password": main.hash_password("demo-password"),
+    }
+    monkeypatch.setattr(main, "verify_wallet_role", lambda *_: None)
+    request = Request({"type": "http", "client": ("127.0.0.1", 1)})
+    result = main.login({"userId": "customer", "password": "demo-password", "walletAddress": "demo-wallet"}, request)
+    assert result["sessionToken"]
+    assert result["audit"]["blockchainStatus"] == "pending"
+    store.save_session.assert_called_once()
+    sender.assert_not_called()
+
+
+def test_verify_pending_event_is_explicitly_local_only(queued, monkeypatch):
+    store, _, _, row = queued
+    store.get_audit_event.return_value = row
+    monkeypatch.setattr(main, "get_current_user", lambda _: {"role": "AUDITOR"})
+    result = main.verify_integrity({"eventId": 123}, "Bearer token")
+    assert result["onChainVerified"] is None
+    assert "no on-chain verification yet" in result["message"]
+
+
+def test_disabled_auditing_is_not_enqueued(queued):
+    store, sender, _, _ = queued
+    main.add_event(None, "customer", "LOGIN", "session", "FAILURE", {}, record_blockchain=False)
+    assert store.save_audit_event.call_args.args[1]["blockchain_status"] == "offchain"
+    sender.assert_not_called()
+
+
+def test_saved_submission_only_resumes_receipt(monkeypatch):
+    web3 = MagicMock()
+    receipt = web3.eth.wait_for_transaction_receipt.return_value
+    receipt.status = 1
+    receipt.blockNumber = 9
+    contract = web3.eth.contract.return_value
+    contract.events.AuditRecorded.return_value.process_receipt.return_value = [
+        {"args": {"eventId": 123}, "logIndex": 0}
+    ]
+    from web3 import Web3
+    web3_factory = MagicMock(return_value=web3)
+    web3_factory.to_bytes = Web3.to_bytes
+    monkeypatch.setattr(main, "Web3", web3_factory)
+    monkeypatch.setattr(main, "BLOCKCHAIN_ENABLED", True)
+    monkeypatch.setattr(main, "BLOCKCHAIN_PRIVATE_KEY", "test")
+    monkeypatch.setattr(main, "BLOCKCHAIN_CONTRACT_ADDRESS", "test")
+    event = {
+        "eventId": 123, "userId": "customer", "action": "LOGIN", "resource": "session",
+        "timestamp": "2026-12-05T00:00:00+00:00", "result": "SUCCESS",
+        "dataHash": "00" * 32, "submittedTxHash": "0x1234",
+    }
+    assert main.record_on_blockchain(event)["blockNumber"] == 9
+    web3.eth.send_raw_transaction.assert_not_called()
+    web3.eth.wait_for_transaction_receipt.assert_called_once_with(bytes.fromhex("1234"))

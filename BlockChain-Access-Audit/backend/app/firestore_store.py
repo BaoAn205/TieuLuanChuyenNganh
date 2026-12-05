@@ -11,6 +11,7 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 from google.api_core.exceptions import FailedPrecondition
 from google.cloud.firestore_v1 import transactional
+from google.cloud.firestore_v1.base_query import FieldFilter
 
 
 def _project_id() -> str:
@@ -219,6 +220,14 @@ def get_transfer_request(idempotency_key: str) -> dict[str, Any] | None:
 
 def save_audit_event(event_id: int, values: dict[str, Any], *, merge: bool = True) -> None:
     client().collection("audit_events").document(str(event_id)).set(values, merge=merge)
+
+
+def pending_audit_events(due_at: str) -> list[dict[str, Any]]:
+    query = (client().collection("audit_events")
+             .where(filter=FieldFilter("blockchain_status", "==", "pending"))
+             .where(filter=FieldFilter("anchor_due_at", "<=", due_at))
+             .order_by("anchor_due_at").limit(5))
+    return [snapshot.to_dict() for snapshot in query.stream()]
 
 
 def reserve_ids(*counter_names: str) -> dict[str, int]:

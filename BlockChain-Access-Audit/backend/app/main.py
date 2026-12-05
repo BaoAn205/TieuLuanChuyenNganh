@@ -35,6 +35,8 @@ BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://127.0.0.1:8546")
 BLOCKCHAIN_CONTRACT_ADDRESS = os.getenv("BLOCKCHAIN_CONTRACT_ADDRESS", "")
 BLOCKCHAIN_PRIVATE_KEY = os.getenv("BLOCKCHAIN_PRIVATE_KEY", "")
 BLOCKCHAIN_TX_LOCK = threading.Lock()
+AUDIT_WORKER_STOP = threading.Event()
+AUDIT_WORKER_THREAD = None
 CONTRACT_ABI = [
     {
         "inputs": [{"internalType": "address", "name": "account", "type": "address"}],
@@ -357,6 +359,7 @@ def event_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "blockchainTxHash": row["blockchain_tx_hash"],
         "blockchainBlockNumber": row["blockchain_block_number"],
         "blockchainLogIndex": row["blockchain_log_index"],
+        "blockchainStatus": dict(row).get("blockchain_status", "recorded" if row["blockchain_tx_hash"] else "offchain"),
         "details": details,
     }
 
@@ -365,6 +368,7 @@ def send_signed_transaction(
     web3: Web3,
     account: Any,
     build_transaction: Callable[[int], dict[str, Any]],
+    on_submitted: Callable[[str], None] | None = None,
 ) -> tuple[Any, Any]:
     with BLOCKCHAIN_TX_LOCK:
         for _ in range(3):
@@ -400,6 +404,8 @@ def send_signed_transaction(
                         "the pending Sepolia transaction before retrying.",
                     ) from error
                 continue
+            if on_submitted:
+                on_submitted(transaction_hash.hex())
             try:
                 # Delegated signers must not queue another transaction while this
                 # one is still pending. Keep the process lock through confirmation.
@@ -418,7 +424,7 @@ def send_signed_transaction(
         )
 
 
-def record_on_blockchain(event: dict[str, Any]) -> dict[str, Any] | None:
+def record_on_blockchain(event: dict[str, Any], on_submitted=None) -> dict[str, Any] | None:
     if not BLOCKCHAIN_ENABLED:
         return None
     if not BLOCKCHAIN_CONTRACT_ADDRESS or not BLOCKCHAIN_PRIVATE_KEY:
@@ -442,6 +448,26 @@ def record_on_blockchain(event: dict[str, Any]) -> dict[str, Any] | None:
         event["result"],
         bytes.fromhex(event["dataHash"]),
     )
+    submitted_hash = event.get("submittedTxHash")
+    if submitted_hash:
+        # Resume confirmation after a worker restart without broadcasting again.
+        transaction_hash = Web3.to_bytes(hexstr=submitted_hash)
+        receipt = web3.eth.wait_for_transaction_receipt(transaction_hash)
+    else:
+        transaction_hash, receipt = submit_audit_transaction(web3, account, audit_call, on_submitted)
+    if receipt.status != 1:
+        raise HTTPException(502, f"Blockchain rejected Audit Event; tx={transaction_hash.hex()}")
+    recorded_logs = contract.events.AuditRecorded().process_receipt(receipt)
+    matching_logs = [log for log in recorded_logs if int(log["args"]["eventId"]) == event["eventId"]]
+    if len(matching_logs) != 1:
+        raise HTTPException(502, "Expected exactly one AuditRecorded event in receipt")
+    return {
+        "txHash": transaction_hash.hex(), "blockNumber": int(receipt.blockNumber),
+        "logIndex": int(matching_logs[0]["logIndex"]),
+    }
+
+
+def submit_audit_transaction(web3, account, audit_call, on_submitted=None):
     try:
         # Simulate first so Solidity revert reasons (for example a duplicate
         # event ID or missing signer role) are visible before spending gas.
@@ -454,7 +480,7 @@ def record_on_blockchain(event: dict[str, Any]) -> dict[str, Any] | None:
     # Use the pending nonce so an earlier unmined transaction cannot cause a
     # replacement-underpriced error. The lock prevents concurrent requests in
     # this Render process from building transactions with the same nonce.
-    transaction_hash, receipt = send_signed_transaction(
+    return send_signed_transaction(
         web3,
         account,
         lambda nonce: audit_call.build_transaction({
@@ -464,24 +490,8 @@ def record_on_blockchain(event: dict[str, Any]) -> dict[str, Any] | None:
             "gas": max(50000, estimated_gas * 120 // 100),
             "gasPrice": web3.eth.gas_price,
         }),
+        on_submitted=on_submitted,
     )
-    if receipt.status != 1:
-        raise HTTPException(
-            502,
-            f"Blockchain từ chối Audit Event; tx={transaction_hash.hex()}; gas={receipt.gasUsed}",
-        )
-    recorded_logs = contract.events.AuditRecorded().process_receipt(receipt)
-    matching_logs = [
-        log for log in recorded_logs
-        if int(log["args"]["eventId"]) == event["eventId"]
-    ]
-    if len(matching_logs) != 1:
-        raise HTTPException(502, "Không tìm thấy duy nhất AuditRecorded event trong receipt")
-    return {
-        "txHash": transaction_hash.hex(),
-        "blockNumber": int(receipt.blockNumber),
-        "logIndex": int(matching_logs[0]["logIndex"]),
-    }
 
 
 def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
@@ -507,13 +517,7 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
             "details": details,
         }
         event["dataHash"] = event_data_hash(event)
-        chain_record = record_on_blockchain(event) if record_blockchain else None
-        if chain_record:
-            event.update({
-                "blockchainTxHash": chain_record["txHash"],
-                "blockchainBlockNumber": chain_record["blockNumber"],
-                "blockchainLogIndex": chain_record["logIndex"],
-            })
+        event["blockchainStatus"] = "pending" if BLOCKCHAIN_ENABLED and record_blockchain else "offchain"
         store.save_audit_event(event["eventId"], {
             "event_id": event["eventId"], "user_id": event["userId"],
             "role": event["role"], "action": event["action"],
@@ -525,6 +529,8 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
             "blockchain_block_number": event["blockchainBlockNumber"],
             "blockchain_log_index": event["blockchainLogIndex"],
             "details": details,
+            "blockchain_status": event["blockchainStatus"],
+            "anchor_due_at": now(),
         }, merge=False)
         return event
     user = (
@@ -583,6 +589,26 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
 @app.on_event("startup")
 def startup() -> None:
     init_db()
+    global AUDIT_WORKER_THREAD
+    if use_firestore() and BLOCKCHAIN_ENABLED and not (AUDIT_WORKER_THREAD and AUDIT_WORKER_THREAD.is_alive()):
+        AUDIT_WORKER_STOP.clear()
+        AUDIT_WORKER_THREAD = threading.Thread(target=audit_worker, daemon=True, name="audit-anchor")
+        AUDIT_WORKER_THREAD.start()
+
+
+def audit_worker():
+    import logging
+    from .audit_queue import process_batch
+    while not AUDIT_WORKER_STOP.wait(60):
+        try:
+            process_batch(firestore_store(), record_on_blockchain, event_dict, event_data_hash)
+        except Exception:
+            logging.getLogger(__name__).exception("Audit anchor worker failed; retrying next minute")
+
+
+@app.on_event("shutdown")
+def stop_audit_worker():
+    AUDIT_WORKER_STOP.set()
 
 
 @app.get("/health")
@@ -1063,6 +1089,8 @@ def transfer(
             "data_hash": event["dataHash"], "hash_version": 2,
             "blockchain_tx_hash": None, "blockchain_block_number": None,
             "blockchain_log_index": None, "details": event["details"],
+            "blockchain_status": "pending" if BLOCKCHAIN_ENABLED else "offchain",
+            "anchor_due_at": now(),
         }
         try:
             atomic_result = store.transfer_atomic(
@@ -1088,25 +1116,7 @@ def transfer(
                 atomic_result["transaction_id"], atomic_result["event_id"], store=store
             )
 
-        blockchain_warning = None
-        try:
-            chain_record = record_on_blockchain(event)
-        except Exception as error:
-            chain_record = None
-            blockchain_warning = f"Transfer succeeded, but the audit event remains off-chain: {error}"
-        if chain_record:
-            event.update({
-                "blockchainTxHash": chain_record["txHash"],
-                "blockchainBlockNumber": chain_record["blockNumber"],
-                "blockchainLogIndex": chain_record["logIndex"],
-            })
-            store.save_audit_event(event_id, {
-                "blockchain_tx_hash": event["blockchainTxHash"],
-                "blockchain_block_number": event["blockchainBlockNumber"],
-                "blockchain_log_index": event["blockchainLogIndex"],
-            })
-        if blockchain_warning:
-            event["blockchainWarning"] = blockchain_warning
+        event["blockchainStatus"] = stored_event["blockchain_status"]
         return {
             "transaction": {
                 "transactionId": transaction_id, "status": "SUCCESS",
@@ -1419,6 +1429,10 @@ def verify_integrity(
         )
     else:
         message = "Audit data was changed: the hash does not match"
+    if verified and event.get("blockchainStatus") == "pending":
+        message = "Local audit checks passed; blockchain anchoring is pending, no on-chain verification yet"
+    elif verified and event.get("blockchainStatus") == "failed":
+        message = "Local audit checks passed; blockchain anchoring failed, no on-chain verification yet"
     return {
         "verified": verified,
         "message": message,

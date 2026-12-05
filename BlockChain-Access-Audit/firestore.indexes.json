@@ -4,6 +4,14 @@
       "collectionGroup": "audit_events",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "blockchain_status", "order": "ASCENDING" },
+        { "fieldPath": "anchor_due_at", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "audit_events",
+      "queryScope": "COLLECTION",
+      "fields": [
         { "fieldPath": "user_id", "order": "ASCENDING" },
         { "fieldPath": "event_id", "order": "DESCENDING" }
       ]

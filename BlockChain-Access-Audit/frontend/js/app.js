@@ -162,7 +162,7 @@ function renderCustomerAuditTable() {
       <td>${escapeHtml(event.action)}</td>
       <td>${escapeHtml(event.resource)}</td>
       <td>${escapeHtml(event.timestamp)}</td>
-      <td>${event.blockchainTxHash ? 'On-chain' : 'Off-chain'}</td>
+      <td>${event.blockchainTxHash ? 'On-chain' : event.blockchainStatus === 'pending' ? 'Pending blockchain' : event.blockchainStatus === 'failed' ? 'Anchoring failed' : 'Off-chain'}</td>
       <td><button class="verify-button" type="button" data-detail-id="${event.eventId}">Details</button></td>
     </tr>
   `).join('');
@@ -255,7 +255,7 @@ async function verifyEvent(eventId, button) {
       method: 'POST',
       body: JSON.stringify({ eventId: Number(eventId) }),
     });
-    button.textContent = result.verified ? 'Match' : 'Mismatch';
+    button.textContent = result.verified ? (result.onChainVerified === true ? 'Match' : 'Local match') : 'Mismatch';
     button.className = `verify-button ${result.verified ? 'verified' : 'invalid'}`;
     $('#adminStatus').textContent = result.message;
     $('#adminStatus').className = `status ${result.verified ? 'success' : 'error'}`;

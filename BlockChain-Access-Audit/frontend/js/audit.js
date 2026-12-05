@@ -71,7 +71,7 @@ function renderEvents(events) {
 			<td>${escapeHtml(event.timestamp)}</td>
 			<td>${event.blockchainTxHash
 				? `<code title="${escapeHtml(event.blockchainTxHash)}">${escapeHtml(event.blockchainTxHash.slice(0, 12))}…</code><small>Block ${event.blockchainBlockNumber} · log ${event.blockchainLogIndex}</small>`
-				: 'Off-chain only'}</td>
+                : escapeHtml(event.blockchainStatus === 'pending' ? 'Pending blockchain' : event.blockchainStatus === 'failed' ? 'Anchoring failed' : 'Off-chain only')}</td>
 			<td><button class="verify-button" type="button" data-verify-id="${event.eventId}">Verify</button></td>
 			<td><button class="verify-button" type="button" data-detail-id="${event.eventId}">Details</button></td>
 		</tr>
@@ -141,7 +141,8 @@ $('#events').addEventListener('click', async (event) => {
 				method: 'POST',
 				body: JSON.stringify({ eventId: Number(verifyButton.dataset.verifyId) }),
 			});
-			verifyButton.textContent = result.verified ? 'MATCH' : 'MISMATCH';
+            verifyButton.textContent = result.verified ? (result.onChainVerified === true ? 'MATCH' : 'LOCAL MATCH') : 'MISMATCH';
+            verifyButton.disabled = false;
 			verifyButton.classList.toggle('verified', result.verified);
 			verifyButton.classList.toggle('invalid', !result.verified);
 			status(result.message, result.verified ? 'success' : 'error');
