@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from web3 import Web3
-from web3.exceptions import BadFunctionCallOutput, Web3RPCError, TimeExhausted
+from web3.exceptions import BadFunctionCallOutput, TransactionNotFound, Web3RPCError, TimeExhausted
 
 try:
     from .crypto_utils import sha256
@@ -567,7 +567,18 @@ def record_on_blockchain(event: dict[str, Any], on_submitted=None) -> dict[str, 
     if submitted_hash:
         # Resume confirmation after a worker restart without broadcasting again.
         transaction_hash = Web3.to_bytes(hexstr=submitted_hash)
-        receipt = web3.eth.wait_for_transaction_receipt(transaction_hash)
+        try:
+            receipt = web3.eth.wait_for_transaction_receipt(transaction_hash)
+        except TimeExhausted:
+            if on_submitted is None:
+                raise
+            transaction_hash, receipt = recover_audit_submission(
+                web3, account, contract, audit_call, event, transaction_hash, on_submitted
+            )
+    elif on_submitted is not None and contract.functions.auditExists(event["eventId"]).call():
+        transaction_hash, receipt = recover_audit_submission(
+            web3, account, contract, audit_call, event, None, on_submitted
+        )
     else:
         transaction_hash, receipt = submit_audit_transaction(web3, account, audit_call, on_submitted)
     if receipt.status != 1:
@@ -582,6 +593,58 @@ def record_on_blockchain(event: dict[str, Any], on_submitted=None) -> dict[str, 
     }
 
 
+def recover_audit_submission(web3, account, contract, audit_call, event, original_hash, on_submitted):
+    with BLOCKCHAIN_TX_LOCK:
+        event_id = event["eventId"]
+        expected_hash = bytes.fromhex(event["dataHash"])
+        if contract.functions.auditExists(event_id).call():
+            if not contract.functions.verifyAudit(event_id, expected_hash).call({"from": account.address}):
+                raise HTTPException(409, "Existing on-chain audit hash differs from the signed outbox event")
+            latest_block = web3.eth.block_number
+            logs = contract.events.AuditRecorded().get_logs(
+                from_block=max(0, latest_block - 1999), to_block=latest_block,
+                argument_filters={"eventId": event_id},
+            )
+            if len(logs) != 1:
+                raise HTTPException(503, "Audit is on-chain; receipt is outside the recent recovery window or unavailable")
+            tx_hash = logs[0]["transactionHash"]
+            return tx_hash, web3.eth.get_transaction_receipt(tx_hash)
+
+        original = None
+        if original_hash is not None:
+            try:
+                original = web3.eth.get_transaction(original_hash)
+            except TransactionNotFound:
+                pass
+        latest = web3.eth.get_transaction_count(account.address, "latest")
+        pending = web3.eth.get_transaction_count(account.address, "pending")
+        if original is not None:
+            expected = audit_call.build_transaction({
+                "from": account.address, "nonce": original["nonce"], "gas": original["gas"],
+                "chainId": web3.eth.chain_id, "gasPrice": original["gasPrice"],
+            })
+            if (
+                original["blockNumber"] is not None or original["nonce"] != latest
+                or original["from"] != account.address or original["to"] != contract.address
+                or original["value"] != 0 or original["type"] != 0
+                or Web3.to_bytes(hexstr=expected["data"]) != bytes(original["input"])
+            ):
+                raise HTTPException(503, "Previous audit transaction cannot be safely repriced")
+            expected["gasPrice"] = max((original["gasPrice"] * 125 + 99) // 100, 2 * web3.eth.gas_price)
+            if expected["gas"] * expected["gasPrice"] > 10**15:
+                raise HTTPException(503, "Audit replacement exceeds the 0.001 ETH fee cap")
+            signed = account.sign_transaction(expected)
+            tx_hash = web3.eth.send_raw_transaction(signed.raw_transaction)
+            on_submitted(tx_hash.hex())
+            return tx_hash, web3.eth.wait_for_transaction_receipt(tx_hash)
+        if latest != pending:
+            raise HTTPException(503, "Previous audit hash is unavailable and the signer still has a pending nonce")
+
+    # Recheck simulation and nonce after releasing the lock. The old hash
+    # remains in Firestore until the RPC accepts the new submission.
+    return submit_audit_transaction(web3, account, audit_call, on_submitted)
+
+
 def submit_audit_transaction(web3, account, audit_call, on_submitted=None):
     try:
         # Simulate first so Solidity revert reasons (for example a duplicate
@@ -592,6 +655,8 @@ def submit_audit_transaction(web3, account, audit_call, on_submitted=None):
         raise HTTPException(
             502, f"Sepolia rejected audit simulation: {str(error)[:400]}"
         ) from error
+    # Leave room for the fee to rise before an audit transaction is included.
+    gas_price = 2 * web3.eth.gas_price
     # Use the pending nonce so an earlier unmined transaction cannot cause a
     # replacement-underpriced error. The lock prevents concurrent requests in
     # this Render process from building transactions with the same nonce.
@@ -603,7 +668,7 @@ def submit_audit_transaction(web3, account, audit_call, on_submitted=None):
             "nonce": nonce,
             "chainId": web3.eth.chain_id,
             "gas": max(50000, estimated_gas * 120 // 100),
-            "gasPrice": web3.eth.gas_price,
+            "gasPrice": gas_price,
         }),
         on_submitted=on_submitted,
     )

@@ -152,3 +152,43 @@ def test_saved_submission_only_resumes_receipt(monkeypatch):
     assert main.record_on_blockchain(event)["blockNumber"] == 9
     web3.eth.send_raw_transaction.assert_not_called()
     web3.eth.wait_for_transaction_receipt.assert_called_once_with(bytes.fromhex("1234"))
+
+
+def test_recovery_reconciles_replacement_receipt_without_broadcast():
+    web3, account, contract, audit_call, save_hash = [MagicMock() for _ in range(5)]
+    event = {"eventId": 749, "dataHash": "ab" * 32}
+    contract.functions.auditExists.return_value.call.return_value = True
+    contract.functions.verifyAudit.return_value.call.return_value = True
+    contract.events.AuditRecorded.return_value.get_logs.return_value = [{"transactionHash": b"new"}]
+    web3.eth.block_number = 5000
+
+    tx_hash, receipt = main.recover_audit_submission(
+        web3, account, contract, audit_call, event, b"old", save_hash
+    )
+
+    assert tx_hash == b"new"
+    assert receipt == web3.eth.get_transaction_receipt.return_value
+    web3.eth.send_raw_transaction.assert_not_called()
+
+
+def test_recovery_reprices_only_matching_pending_audit():
+    web3, account, contract, audit_call, save_hash = [MagicMock() for _ in range(5)]
+    event = {"eventId": 796, "dataHash": "ab" * 32}
+    contract.functions.auditExists.return_value.call.return_value = False
+    web3.eth.get_transaction_count.side_effect = [247, 248]
+    web3.eth.gas_price = 100
+    web3.eth.get_transaction.return_value = {
+        "blockNumber": None, "nonce": 247, "gas": 50000, "gasPrice": 100,
+        "from": account.address, "to": contract.address, "value": 0, "type": 0, "input": b"\xab",
+    }
+    audit_call.build_transaction.return_value = {"data": "0xab", "gas": 50000}
+    web3.eth.send_raw_transaction.return_value = b"new"
+
+    tx_hash, _ = main.recover_audit_submission(
+        web3, account, contract, audit_call, event, b"old", save_hash
+    )
+
+    assert tx_hash == b"new"
+    assert audit_call.build_transaction.call_args.args[0]["nonce"] == 247
+    assert account.sign_transaction.call_args.args[0]["gasPrice"] == 200
+    save_hash.assert_called_once_with(b"new".hex())
