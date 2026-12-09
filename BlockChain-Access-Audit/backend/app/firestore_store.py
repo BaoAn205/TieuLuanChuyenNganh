@@ -285,7 +285,7 @@ def pending_audit_events(due_at: str) -> list[dict[str, Any]]:
     query = (client().collection("audit_events")
              .where(filter=FieldFilter("blockchain_status", "==", "pending"))
              .where(filter=FieldFilter("anchor_due_at", "<=", due_at))
-             .order_by("anchor_due_at").limit(5))
+             .order_by("anchor_due_at").limit(25))
     return [snapshot.to_dict() for snapshot in query.stream()]
 
 

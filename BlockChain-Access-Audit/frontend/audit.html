@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Audit Dashboard</title>
-  <link rel="stylesheet" href="css/style.css?v=phase1-4" />
+  <link rel="stylesheet" href="css/style.css?v=compact-audit-1" />
 </head>
 <body>
 <main class="shell">
@@ -51,19 +51,18 @@
       <div class="filter-actions"><button class="primary" type="submit">Apply filters</button><button id="clearFilters" class="secondary" type="button">Clear</button></div>
     </form>
     <div id="auditWorkspace">
-      <form id="accountIntegrityForm" class="form-grid">
-        <label>Check current account balance<input id="integrityAccountId" placeholder="Account ID" required /></label>
-        <button type="submit" class="secondary">Verify current balance</button>
-      </form>
-      <div id="accountIntegrityStatus" class="status" aria-live="polite"></div>
-      <form id="auditLookupForm" class="form-grid">
-        <label>Audit event ID<input id="auditLookupId" inputmode="numeric" pattern="[0-9]+" placeholder="687" required /></label>
-        <button type="submit" class="secondary">Open audit event</button>
-      </form>
+      <details class="balance-tool">
+        <summary>Verify current balance</summary>
+        <form id="accountIntegrityForm" class="balance-tool-form">
+          <label>Account ID<input id="integrityAccountId" placeholder="ACC-1001" required /></label>
+          <button type="submit" class="secondary">Verify</button>
+        </form>
+        <div id="accountIntegrityStatus" class="status" aria-live="polite"></div>
+      </details>
       <div class="user-strip"><strong><span id="eventCount">0</span> Audit Events</strong><button id="refresh" class="secondary">Làm mới dữ liệu</button></div>
       <div id="status" class="status" aria-live="polite">Đăng nhập Auditor để xem và xác minh logs.</div>
       <div class="table-wrap">
-        <table><thead><tr><th>Event</th><th>User</th><th>Source IP</th><th>Role</th><th>Action</th><th>Resource</th><th>Result</th><th>Timestamp</th><th>Chain mapping</th><th>Integrity</th><th>Details</th></tr></thead><tbody id="events"></tbody></table>
+        <table><thead><tr><th>Event</th><th>User</th><th>Role</th><th>Action</th><th>Resource</th><th>Result</th><th>Timestamp</th><th>Chain mapping</th><th>Integrity</th><th>Details</th></tr></thead><tbody id="events"></tbody></table>
       </div>
       <div class="filter-actions"><button id="loadMore" class="secondary" type="button" hidden>Load older audit events</button></div>
     </div>
@@ -74,6 +73,6 @@
 </dialog>
 <script src="js/config.js?v=render-sepolia-2"></script>
 <script src="js/wallet.js?v=wallet-config-2"></script>
-<script src="js/audit.js?v=transfer-review-1"></script>
+<script src="js/audit.js?v=compact-audit-1"></script>
 </body>
 </html>

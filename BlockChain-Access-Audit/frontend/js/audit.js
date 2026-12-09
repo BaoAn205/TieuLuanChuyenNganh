@@ -68,7 +68,6 @@ function renderEvents(events) {
 		<tr>
 			<td>#${event.eventId}</td>
 			<td>${escapeHtml(event.userId)}</td>
-			<td>${escapeHtml(event.sourceIp)}</td>
 			<td>${escapeHtml(event.role)}</td>
 			<td>${escapeHtml(event.action)}</td>
 			<td>${escapeHtml(event.resource)}</td>
@@ -76,11 +75,13 @@ function renderEvents(events) {
 			<td>${escapeHtml(event.timestamp)}</td>
 			<td>${event.blockchainTxHash
 				? `<code title="${escapeHtml(event.blockchainTxHash)}">${escapeHtml(event.blockchainTxHash.slice(0, 12))}…</code><small>Block ${event.blockchainBlockNumber} · log ${event.blockchainLogIndex}</small>`
-                : escapeHtml(event.blockchainStatus === 'pending' ? 'Pending blockchain' : event.blockchainStatus === 'failed' ? 'Anchoring failed' : 'Off-chain only')}</td>
+                : escapeHtml(event.blockchainStatus === 'pending'
+                    ? (event.anchorAttempts > 0 ? 'Pending · retry scheduled' : 'Pending blockchain')
+                    : event.blockchainStatus === 'failed' ? 'Anchoring failed' : 'Off-chain only')}</td>
 			<td><button class="verify-button" type="button" data-verify-id="${event.eventId}">Verify</button></td>
 			<td><button class="verify-button" type="button" data-detail-id="${event.eventId}">Details</button></td>
 		</tr>
-	`).join('') : '<tr><td colspan="11">Không có Audit Event phù hợp.</td></tr>';
+	`).join('') : '<tr><td colspan="10">Không có Audit Event phù hợp.</td></tr>';
 }
 
 async function loadEvents(userRole, append = false) {
@@ -201,17 +202,6 @@ async function openAuditEvent(eventId) {
 	}
 }
 
-$('#auditLookupForm').addEventListener('submit', async (event) => {
-	event.preventDefault();
-	const button = event.currentTarget.querySelector('button');
-	button.disabled = true;
-	try {
-		await openAuditEvent($('#auditLookupId').value.trim());
-	} finally {
-		button.disabled = false;
-	}
-});
-
 $('#events').addEventListener('click', async (event) => {
 	const verifyButton = event.target.closest('[data-verify-id]');
 	const detailButton = event.target.closest('[data-detail-id]');
@@ -324,7 +314,7 @@ async function checkCurrentSession() {
 		$('#auditLoginForm').hidden = false;
 		$('#auditFilters').hidden = true;
 		$('#auditWorkspace').hidden = false;
-		$('#events').innerHTML = '<tr><td colspan="11">Vui lòng kết nối ví MetaMask và đăng nhập tài khoản Auditor hoặc Admin.</td></tr>';
+		$('#events').innerHTML = '<tr><td colspan="10">Vui lòng kết nối ví MetaMask và đăng nhập tài khoản Auditor hoặc Admin.</td></tr>';
 		$('#eventCount').textContent = '0';
 		status('Đăng nhập Auditor hoặc Admin để xem và xác minh logs.', '');
 		return;
@@ -361,7 +351,7 @@ async function checkCurrentSession() {
 		$('#auditLoginForm').hidden = false;
 		$('#auditFilters').hidden = true;
 		$('#auditWorkspace').hidden = false;
-		$('#events').innerHTML = '<tr><td colspan="11">Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.</td></tr>';
+		$('#events').innerHTML = '<tr><td colspan="10">Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.</td></tr>';
 		$('#eventCount').textContent = '0';
 		status(error.message, 'error');
 	}

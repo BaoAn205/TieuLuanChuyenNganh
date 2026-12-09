@@ -4,11 +4,23 @@ import logging
 
 
 logger = logging.getLogger("uvicorn.error")
+ANCHOR_BATCH_SIZE = 5
+ANCHOR_POLL_SECONDS = 10
+
+
+def anchor_order(row):
+    details = row.get("details")
+    is_checkpoint = isinstance(details, dict) and (
+        details.get("kind") == "BALANCE_BASELINE"
+        or (row.get("action") == "TRANSFER" and row.get("result") == "SUCCESS")
+    )
+    return not is_checkpoint, row["event_id"]
 
 
 def process_batch(store, record, convert, hash_event, authenticate=None):
     current = datetime.now(timezone.utc)
-    rows = store.pending_audit_events(current.isoformat(timespec="seconds"))
+    due = store.pending_audit_events(current.isoformat(timespec="seconds"))
+    rows = sorted(due, key=anchor_order)[:ANCHOR_BATCH_SIZE]
     if rows:
         logger.info("Audit anchor batch: %d due events; first event #%s", len(rows), rows[0]["event_id"])
     for row in rows:
@@ -42,10 +54,12 @@ def process_batch(store, record, convert, hash_event, authenticate=None):
             attempts = int(row.get("anchor_attempts", 0)) + 1
             logger.warning("Audit anchor retry scheduled for event #%s (attempt %d, %s)",
                            event_id, attempts, type(error).__name__)
+            retry_at = datetime.now(timezone.utc) + timedelta(seconds=min(600, 15 * 2 ** min(attempts, 6)))
             store.save_audit_event(event_id, {
                 "anchor_attempts": attempts,
                 "anchor_error": str(getattr(error, "detail", error))[:500],
-                "anchor_due_at": (current + timedelta(seconds=min(3600, 60 * 2 ** min(attempts, 6)))).isoformat(timespec="seconds"),
+                "anchor_due_at": retry_at.isoformat(timespec="seconds"),
             })
             # RPC/signer is unhealthy: avoid attempting the rest of the batch.
-            break
+            return False
+    return len(rows) == ANCHOR_BATCH_SIZE

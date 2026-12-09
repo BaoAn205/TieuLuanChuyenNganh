@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bancollect | Banking Dashboard</title>
-  <link rel="stylesheet" href="css/style.css?v=phase1-5" />
+  <link rel="stylesheet" href="css/style.css?v=compact-audit-1" />
 </head>
 <body>
   <div class="bank-shell">
@@ -226,12 +226,11 @@
             </div>
             <span class="status-pill">Privileged access</span>
           </div>
-          <p>Monitor access activity and verify audit evidence against the local blockchain.</p>
         </div>
 
         <div class="panel admin-logs">
-          <div class="section-head"><div><h3>Create customer</h3><p>Creates a user and account, hashes the password, and grants CUSTOMER on-chain when blockchain mode is enabled.</p></div></div>
-          <form id="createCustomerForm" class="form-grid">
+          <div class="section-head"><h3>Create customer</h3></div>
+          <form id="createCustomerForm" class="admin-form">
             <label>User ID<input id="newCustomerUserId" required maxlength="64" placeholder="New customer ID" /></label>
             <label>Full name<input id="newCustomerName" required maxlength="100" /></label>
             <label>Password<input id="newCustomerPassword" type="password" required minlength="8" autocomplete="new-password" /></label>
@@ -244,13 +243,12 @@
         </div>
 
         <div class="panel admin-logs">
-          <h3>Approve a balance baseline</h3>
-          <p>After reconciling the account, approve its current balance. This creates a new audit event; it does not repair past transactions. Wait for blockchain confirmation before transferring.</p>
-          <form id="baselineForm" class="form-grid">
+          <div class="section-head"><div><h3>Approve a balance baseline</h3><p>Approve a reconciled balance and wait for blockchain confirmation.</p></div></div>
+          <form id="baselineForm" class="admin-form">
             <label>Account ID<input id="baselineAccount" required /></label>
             <label>Reconciled balance (VND)<input id="baselineAmount" type="number" min="0" step="1" required /></label>
-            <label>Reason<input id="baselineReason" minlength="10" maxlength="500" required /></label>
-            <label><input id="baselineConfirm" type="checkbox" required /> I have reconciled and approve this opening/replacement baseline.</label>
+            <label class="admin-form-wide">Reason<input id="baselineReason" minlength="10" maxlength="500" required /></label>
+            <label class="admin-form-wide admin-confirm"><input id="baselineConfirm" type="checkbox" required /> I confirm the reconciled balance.</label>
             <button type="submit" class="primary-button">Approve baseline</button>
           </form>
           <div id="baselineStatus" class="status" aria-live="polite"></div>

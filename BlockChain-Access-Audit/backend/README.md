@@ -14,7 +14,10 @@ Giao diện hiển thị mã event từ `X-Audit-Event-Id` và có filter `Resul
 Filter vẫn áp dụng theo từng trang audit; dùng Load older audit events khi cần.
 
 Trong chế độ Firestore, API lưu audit với `blockchain_status=pending` trước khi
-trả response. Worker kiểm tra các event đến hạn mỗi phút, tối đa 5 event/lô;
+trả response. Worker kiểm tra event đến hạn sau 10 giây khi rảnh. Trong tối đa
+25 event đến hạn, worker ưu tiên checkpoint chuyển khoản và baseline, theo ID
+tăng dần trong từng nhóm, rồi xử lý tối đa 5 event mỗi lô. Lô đầy xử lý thành
+công được nối tiếp ngay;
 khi RPC lỗi, thời gian retry tăng dần đến tối đa một giờ. Cần deploy
 `firestore.indexes.json` để tạo index `blockchain_status + anchor_due_at`.
 Worker chỉ đọc các event pending đến hạn, không quét toàn bộ collection.

@@ -45,6 +45,23 @@ def test_worker_persists_submission_and_confirmation(queued):
     assert store.save_audit_event.call_args.args[1]["blockchain_status"] == "recorded"
 
 
+def test_due_checkpoints_run_first_in_event_order(queued):
+    store, _, _, row = queued
+    events = [
+        dict(row, event_id=12, action="TRANSFER"),
+        dict(row, event_id=4),
+        dict(row, event_id=11, action="ADMIN_ACCESS", details={"kind": "BALANCE_BASELINE"}),
+        dict(row, event_id=3),
+    ]
+    for item in events:
+        item["data_hash"] = main.event_data_hash(main.event_dict(item))
+    store.pending_audit_events.return_value = events
+    record = MagicMock(return_value={"txHash": "test", "blockNumber": 1, "logIndex": 0})
+
+    assert process_batch(store, record, main.event_dict, main.event_data_hash) is False
+    assert [call.args[0]["eventId"] for call in record.call_args_list] == [11, 12, 3, 4]
+
+
 def test_rpc_failure_keeps_durable_pending_event_with_backoff(queued):
     store, sender, _, row = queued
     process_batch(store, sender, main.event_dict, main.event_data_hash)
