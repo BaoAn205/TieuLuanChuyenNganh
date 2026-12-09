@@ -716,11 +716,13 @@ def startup() -> None:
 def audit_worker():
     import logging
     from .audit_queue import process_batch
+    logger = logging.getLogger("uvicorn.error")
+    logger.info("Audit anchor worker started; checking for due events every 60 seconds")
     while not AUDIT_WORKER_STOP.wait(60):
         try:
             process_batch(firestore_store(), record_on_blockchain, event_dict, event_data_hash, authenticate=authentic_outbox_event)
         except Exception:
-            logging.getLogger(__name__).exception("Audit anchor worker failed; retrying next minute")
+            logger.exception("Audit anchor worker failed; retrying next minute")
 
 
 @app.on_event("shutdown")
