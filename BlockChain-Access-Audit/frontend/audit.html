@@ -56,6 +56,10 @@
         <button type="submit" class="secondary">Verify current balance</button>
       </form>
       <div id="accountIntegrityStatus" class="status" aria-live="polite"></div>
+      <form id="auditLookupForm" class="form-grid">
+        <label>Audit event ID<input id="auditLookupId" inputmode="numeric" pattern="[0-9]+" placeholder="687" required /></label>
+        <button type="submit" class="secondary">Open audit event</button>
+      </form>
       <div class="user-strip"><strong><span id="eventCount">0</span> Audit Events</strong><button id="refresh" class="secondary">Làm mới dữ liệu</button></div>
       <div id="status" class="status" aria-live="polite">Đăng nhập Auditor để xem và xác minh logs.</div>
       <div class="table-wrap">

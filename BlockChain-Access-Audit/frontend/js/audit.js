@@ -138,6 +138,26 @@ function detailFields(event) {
 	$('#auditDetailDialog').showModal();
 }
 
+async function openAuditEvent(eventId) {
+	try {
+		const result = await callApi(`/api/audit/logs/${encodeURIComponent(eventId)}`);
+		detailFields(result.event);
+	} catch (error) {
+		status(error.message, 'error');
+	}
+}
+
+$('#auditLookupForm').addEventListener('submit', async (event) => {
+	event.preventDefault();
+	const button = event.currentTarget.querySelector('button');
+	button.disabled = true;
+	try {
+		await openAuditEvent($('#auditLookupId').value.trim());
+	} finally {
+		button.disabled = false;
+	}
+});
+
 $('#events').addEventListener('click', async (event) => {
 	const verifyButton = event.target.closest('[data-verify-id]');
 	const detailButton = event.target.closest('[data-detail-id]');
@@ -160,12 +180,7 @@ $('#events').addEventListener('click', async (event) => {
 		}
 	}
 	if (detailButton) {
-		try {
-			const result = await callApi(`/api/audit/logs/${detailButton.dataset.detailId}`);
-			detailFields(result.event);
-		} catch (error) {
-			status(error.message, 'error');
-		}
+		await openAuditEvent(detailButton.dataset.detailId);
 	}
 });
 
