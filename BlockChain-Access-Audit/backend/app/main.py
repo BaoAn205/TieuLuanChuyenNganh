@@ -567,14 +567,15 @@ def record_on_blockchain(event: dict[str, Any], on_submitted=None) -> dict[str, 
     if submitted_hash:
         # Resume confirmation after a worker restart without broadcasting again.
         transaction_hash = Web3.to_bytes(hexstr=submitted_hash)
-        try:
+        if on_submitted is None:
             receipt = web3.eth.wait_for_transaction_receipt(transaction_hash)
-        except TimeExhausted:
-            if on_submitted is None:
-                raise
-            transaction_hash, receipt = recover_audit_submission(
-                web3, account, contract, audit_call, event, transaction_hash, on_submitted
-            )
+        else:
+            try:
+                receipt = web3.eth.get_transaction_receipt(transaction_hash)
+            except TransactionNotFound:
+                transaction_hash, receipt = recover_audit_submission(
+                    web3, account, contract, audit_call, event, transaction_hash, on_submitted
+                )
     elif on_submitted is not None and contract.functions.auditExists(event["eventId"]).call():
         transaction_hash, receipt = recover_audit_submission(
             web3, account, contract, audit_call, event, None, on_submitted

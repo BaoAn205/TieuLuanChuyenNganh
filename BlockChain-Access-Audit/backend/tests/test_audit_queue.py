@@ -130,7 +130,7 @@ def test_disabled_auditing_is_not_enqueued(queued):
 
 def test_saved_submission_only_resumes_receipt(monkeypatch):
     web3 = MagicMock()
-    receipt = web3.eth.wait_for_transaction_receipt.return_value
+    receipt = web3.eth.get_transaction_receipt.return_value
     receipt.status = 1
     receipt.blockNumber = 9
     contract = web3.eth.contract.return_value
@@ -149,9 +149,10 @@ def test_saved_submission_only_resumes_receipt(monkeypatch):
         "timestamp": "2026-12-05T00:00:00+00:00", "result": "SUCCESS",
         "dataHash": "00" * 32, "submittedTxHash": "0x1234",
     }
-    assert main.record_on_blockchain(event)["blockNumber"] == 9
+    assert main.record_on_blockchain(event, on_submitted=MagicMock())["blockNumber"] == 9
     web3.eth.send_raw_transaction.assert_not_called()
-    web3.eth.wait_for_transaction_receipt.assert_called_once_with(bytes.fromhex("1234"))
+    web3.eth.get_transaction_receipt.assert_called_once_with(bytes.fromhex("1234"))
+    web3.eth.wait_for_transaction_receipt.assert_not_called()
 
 
 def test_recovery_reconciles_replacement_receipt_without_broadcast():
