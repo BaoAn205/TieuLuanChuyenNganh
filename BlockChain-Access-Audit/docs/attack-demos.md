@@ -43,8 +43,15 @@ lần: phải bị `409`, không tạo giao dịch/số dư mới. Lặp lại s
 `balance` và `audited_balance` thành cùng giá trị sai: vẫn bị chặn vì snapshot đã
 neo ghi số dư khác. Verify current balance báo `MISMATCH`.
 
-Khôi phục chính xác hai trường số dư theo snapshot đã ghi, khi chưa có giao dịch
-thành công khác. Verify current balance trở lại `ONCHAIN_MATCH`.
+Sau khi phát hiện số dư lệch với snapshot đã neo, tài khoản liên quan bị hạn chế
+chuyển tiền. Nếu số dư đã được khôi phục, Verify current balance có thể báo
+`ONCHAIN_MATCH` trong khi chuyển tiền vẫn trả `ACCOUNT_REVIEW_REQUIRED`.
+
+Mở **Details** của log BLOCKED đầu tiên và bấm **Review transfer restriction**.
+Auditor có thể xem số dư hiện tại và số dư đã xác minh. Admin nhập lý do rồi
+bấm **Restore balance and allow transfers**. Backend xác minh lại checkpoint,
+khôi phục số dư theo snapshot và gỡ hạn chế. Ghi lại audit phê duyệt để đối chiếu
+với log BLOCKED. Checkpoint đang dùng được giữ nguyên nên có thể thử chuyển ngay.
 
 ### C. Sửa audit và tự tính lại hash Firestore
 

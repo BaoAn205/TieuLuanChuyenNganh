@@ -407,7 +407,7 @@ def read_chain_audit(event_id, data_hash, reader):
         raise HTTPException(503, "Could not verify audit on blockchain; retry when RPC is available") from error
 
 
-def prepare_balance_checkpoints(store, accounts):
+def prepare_balance_checkpoints(store, accounts, incident=None):
     """RPC checks precede the transaction; its callback revalidates these exact events."""
     proofs, checked = {}, {}
     reader = chain_reader() if BLOCKCHAIN_ENABLED else None
@@ -431,9 +431,14 @@ def prepare_balance_checkpoints(store, accounts):
                 checked[checkpoint_id] = event
             event = checked[checkpoint_id]
             matches = [s for s in event["details"].get("balanceSnapshots", []) if s.get("accountId") == account_id]
-            balance, audited = float(account["balance"]), float(account["audited_balance"])
-            if (len(matches) != 1 or not math.isfinite(balance) or balance != audited
-                    or float(matches[0]["after"]) != balance):
+            if len(matches) != 1:
+                raise ValueError("Checkpoint has no unique snapshot for this account")
+            expected = float(matches[0]["after"])
+            if not math.isfinite(expected) or expected < 0:
+                raise ValueError("Checkpoint snapshot has an invalid balance")
+            if account.get("balance") != expected or account.get("audited_balance") != expected:
+                if incident is not None and reader is not None:
+                    incident["restrictedAccount"] = {"accountId": account_id, "eventId": checkpoint_id}
                 raise ValueError("Current balance differs from the checkpoint snapshot")
             proofs[account_id] = {"eventId": checkpoint_id, "dataHash": event["dataHash"]}
         except (KeyError, TypeError, ValueError, OverflowError) as error:
@@ -441,7 +446,8 @@ def prepare_balance_checkpoints(store, accounts):
     return proofs
 
 
-def build_balance_baseline(admin, account_id, balance, reason, source_ip="unknown", previous_id=None):
+def build_balance_baseline(admin, account_id, balance, reason, source_ip="unknown", previous_id=None,
+                           incident_id=None):
     event = {
         "eventId": firestore_store().reserve_id("audit_event_id"),
         "userId": admin["user_id"], "role": "ADMIN", "action": "ADMIN_ACCESS",
@@ -452,6 +458,8 @@ def build_balance_baseline(admin, account_id, balance, reason, source_ip="unknow
         "details": {"kind": "BALANCE_BASELINE", "reason": reason, "previousEventId": previous_id,
                     "balanceSnapshots": [{"accountId": account_id, "after": balance}]},
     }
+    if incident_id is not None:
+        event["details"].update(kind="BALANCE_RESTORED", blockedEventId=incident_id)
     event["dataHash"] = event_data_hash(event)
     mapping = {
         "event_id": "eventId", "user_id": "userId", "role": "role", "action": "action",
@@ -680,7 +688,7 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
               source_ip: str = "127.0.0.1", *,
               role_override: str | None = None,
               record_blockchain: bool = True,
-              risk_level: str = "UNASSESSED") -> dict[str, Any]:
+              risk_level: str = "UNASSESSED", restricted_account=None) -> dict[str, Any]:
     if use_firestore():
         store = firestore_store()
         user = store.get_user(user_id) if role_override is None else None
@@ -700,7 +708,7 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
         }
         event["dataHash"] = event_data_hash(event)
         event["blockchainStatus"] = "pending" if BLOCKCHAIN_ENABLED and record_blockchain else "offchain"
-        store.save_audit_event(event["eventId"], {
+        row = {
             "event_id": event["eventId"], "user_id": event["userId"],
             "role": event["role"], "action": event["action"],
             "resource": event["resource"], "timestamp": event["timestamp"],
@@ -714,7 +722,11 @@ def add_event(connection: sqlite3.Connection | None, user_id: str, action: str,
             "blockchain_status": event["blockchainStatus"],
             "anchor_due_at": now(),
             "anchor_signature": outbox_seal(event["dataHash"]) if event["blockchainStatus"] == "pending" else None,
-        }, merge=False)
+        }
+        if restricted_account:
+            store.save_transfer_incident(restricted_account, row)
+        else:
+            store.save_audit_event(event["eventId"], row, merge=False)
         return event
     user = (
         connection.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
@@ -1121,6 +1133,55 @@ def establish_balance_checkpoint(account_id: str, payload: dict[str, Any], reque
     return {"audit": event, "message": "Admin-approved baseline saved; wait for blockchain confirmation before transferring"}
 
 
+@app.api_route("/api/audit/logs/{event_id}/reconcile", methods=["GET", "POST"])
+def reconcile_transfer_incident(event_id: int, request: Request, payload: dict[str, Any] | None = None,
+                                authorization: str | None = Header(default=None)):
+    reviewer = get_current_user(authorization)
+    allowed = ("ADMIN",) if request.method == "POST" else ("ADMIN", "AUDITOR")
+    if reviewer["role"] not in allowed:
+        raise HTTPException(403, "Insufficient permission to review this incident")
+    if not use_firestore() or not BLOCKCHAIN_ENABLED:
+        raise HTTPException(409, "Reconciliation requires blockchain verification")
+    store = firestore_store()
+    row = store.get_audit_event(event_id)
+    incident = (row or {}).get("details", {}).get("restrictedAccount")
+    if not incident or row.get("action") != "TRANSFER" or row.get("result") != "BLOCKED":
+        raise HTTPException(404, "Transfer incident not found")
+    account_id = incident["accountId"]
+    account = store.get_account(account_id)
+    if not account or account.get("transfer_review_event_id") != event_id:
+        raise HTTPException(409, "This incident is no longer the account's active restriction")
+    checkpoint_id = account.get("balance_audit_event_id")
+    try:
+        checkpoint = validate_balance_event(store.get_audit_event(checkpoint_id) or {})
+        snapshots = [item for item in checkpoint["details"]["balanceSnapshots"] if item["accountId"] == account_id]
+        balance = float(snapshots[0]["after"]) if len(snapshots) == 1 else -1
+        if checkpoint["eventId"] != checkpoint_id or not math.isfinite(balance) or balance < 0:
+            raise ValueError("Invalid balance snapshot")
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise HTTPException(409, "Checkpoint invalid; reconcile using an approved replacement baseline") from error
+    if read_chain_audit(checkpoint_id, checkpoint["dataHash"], chain_reader()) is not True:
+        raise HTTPException(409, "Checkpoint is not verified on-chain; check anchoring or approve a replacement baseline")
+    preview = {"accountId": account_id, "currentBalance": account.get("balance"),
+               "verifiedBalance": balance, "checkpointId": checkpoint_id}
+    if request.method == "GET":
+        return preview
+    verify_wallet_role(reviewer["wallet_address"], "ADMIN")
+    payload = payload or {}
+    reason = str(payload.get("reason", "")).strip()
+    if (not 10 <= len(reason) <= 500 or payload.get("checkpointId") != checkpoint_id
+            or payload.get("currentBalance") != preview["currentBalance"]):
+        raise HTTPException(409, "Refresh the review and provide a reconciliation reason (10-500 characters)")
+    event, recovery_row = build_balance_baseline(
+        reviewer, account_id, balance, reason, request_ip(request), checkpoint_id, incident_id=event_id,
+    )
+    try:
+        store.restore_transfer_account(account, checkpoint, recovery_row, validate_balance_event)
+    except (KeyError, TypeError, ValueError) as error:
+        raise HTTPException(409, "Account or checkpoint changed during review; verify again") from error
+    return {"audit": event, "message": "Balance restored and transfer restriction released"}
+
+
 @app.get("/api/accounts/{account_id}/integrity")
 def account_integrity(account_id: str, authorization: str | None = Header(default=None)):
     user = get_current_user(authorization)
@@ -1263,6 +1324,7 @@ def blocked_transfer_reason(error):
         ("CHECKPOINT_FAILED", "OPERATIONAL", "MEDIUM"),
         ("CHECKPOINT_TAMPERED", "INTEGRITY", "HIGH"),
         ("BALANCE_CHECKPOINT_INVALID", "INTEGRITY", "HIGH"),
+        ("ACCOUNT_REVIEW_REQUIRED", "INTEGRITY", "HIGH"),
     ):
         if detail.startswith(code):
             return code, category, risk
@@ -1291,6 +1353,7 @@ def audit_blocked_transfer(user, payload, request, error, context):
             "CHECKPOINT_FAILED": "Checkpoint anchoring failed; Admin review required",
             "CHECKPOINT_TAMPERED": "Checkpoint hash differs from immutable blockchain evidence",
             "BALANCE_CHECKPOINT_INVALID": "Balance checkpoint is missing, invalid or does not match",
+            "ACCOUNT_REVIEW_REQUIRED": "An Admin must resolve the account balance incident",
             "BLOCKCHAIN_UNAVAILABLE": "Cannot verify integrity while blockchain RPC is unavailable",
             "ACCESS_DENIED": "Actor is not allowed to transfer from the requested account",
             "CHECKPOINT_CHANGED": "Checkpoint changed while the request was being verified",
@@ -1303,12 +1366,14 @@ def audit_blocked_transfer(user, payload, request, error, context):
         "checkpoints": context.get("checkpoints", []),
         "transactionCreated": False,
     }
+    if context.get("restrictedAccount"):
+        details["restrictedAccount"] = context["restrictedAccount"]
     connection = None if use_firestore() else connect()
     try:
         event = add_event(
             connection, user["user_id"], "TRANSFER", details["toAccount"] or "transfer-request",
             "BLOCKED", details, request_ip(request), role_override=user["role"],
-            record_blockchain=False, risk_level=risk,
+            record_blockchain=False, risk_level=risk, restricted_account=context.get("restrictedAccount"),
         )
         if connection is not None:
             connection.commit()
@@ -1371,7 +1436,10 @@ def execute_transfer(payload, request, current_user, idempotency_key, context):
             return transfer_replay_response(
                 int(existing_request["transaction_id"]), int(existing_request["event_id"]), store=store
             )
-        checkpoint_proofs = prepare_balance_checkpoints(store, [source, target])
+        for account in (source, target):
+            if account.get("transfer_review_event_id") is not None:
+                raise HTTPException(409, "ACCOUNT_REVIEW_REQUIRED: an Admin must reconcile the account")
+        checkpoint_proofs = prepare_balance_checkpoints(store, [source, target], incident=context)
         created_at = now()
         reserved_ids = store.reserve_ids("transaction_id", "audit_event_id")
         transaction_id = reserved_ids["transaction_id"]
@@ -1437,6 +1505,8 @@ def execute_transfer(payload, request, current_user, idempotency_key, context):
         except PermissionError as error:
             raise HTTPException(403, str(error)) from error
         except ValueError as error:
+            if str(error).startswith("ACCOUNT_REVIEW_REQUIRED"):
+                raise HTTPException(409, str(error)) from error
             status_code = 409 if any(
                 marker in str(error).lower()
                 for marker in ("idempotency key", "balance checkpoint", "audited checkpoint")

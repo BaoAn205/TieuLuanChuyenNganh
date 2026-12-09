@@ -135,6 +135,60 @@ function detailFields(event) {
 		row.append(term, description);
 		container.append(row);
 	}
+	const role = $('#auditCurrentUserRole').textContent.trim();
+	if (event.details?.restrictedAccount && ['ADMIN', 'AUDITOR'].includes(role)) {
+		const review = document.createElement('section');
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.className = 'secondary';
+		button.textContent = 'Review transfer restriction';
+		const output = document.createElement('p');
+		output.setAttribute('role', 'status');
+		review.append(button, output);
+		container.after(review);
+		$('#auditDetailDialog').addEventListener('close', () => review.remove(), { once: true });
+		button.addEventListener('click', async () => {
+			button.disabled = true;
+			const path = `/api/audit/logs/${encodeURIComponent(event.eventId)}/reconcile`;
+			try {
+				const preview = await callApi(path);
+				output.textContent = `${preview.accountId} · Current balance: ${preview.currentBalance} VND · Verified balance: ${preview.verifiedBalance} VND · Checkpoint #${preview.checkpointId}`;
+				if (role === 'ADMIN') {
+					const reason = document.createElement('textarea');
+					reason.setAttribute('aria-label', 'Reconciliation reason');
+					reason.placeholder = 'Reconciliation reason (10–500 characters)';
+					reason.maxLength = 500;
+					const approve = document.createElement('button');
+					approve.type = 'button';
+					approve.className = 'primary';
+					approve.textContent = 'Restore balance and allow transfers';
+					review.append(reason, approve);
+					approve.addEventListener('click', async () => {
+						if (reason.value.trim().length < 10) {
+							reason.focus();
+							return;
+						}
+						approve.disabled = true;
+						try {
+							const result = await callApi(path, {
+								method: 'POST',
+								body: JSON.stringify({ ...preview, reason: reason.value.trim() }),
+							});
+							output.textContent = `${result.message}. Audit #${result.audit.eventId}.`;
+							reason.remove();
+							approve.remove();
+						} catch (error) {
+							output.textContent = error.message;
+							approve.disabled = false;
+						}
+					});
+				}
+			} catch (error) {
+				output.textContent = error.message;
+				button.disabled = false;
+			}
+		});
+	}
 	$('#auditDetailDialog').showModal();
 }
 

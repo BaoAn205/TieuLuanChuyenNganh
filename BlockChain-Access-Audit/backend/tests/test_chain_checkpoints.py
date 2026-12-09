@@ -132,6 +132,58 @@ def test_valid_transfer_links_to_verified_previous_evidence(evidence):
     assert store.transfer_atomic.call_args.kwargs["checkpoint_proofs"]["SRC"]["dataHash"] == row["data_hash"]
 
 
+def test_restored_balance_stays_restricted_until_admin_approves(evidence, monkeypatch):
+    store, accounts, checkpoint, _, _ = evidence
+    source, target = accounts
+    source["balance"] = 1000
+    store.reserve_id.return_value = 3
+    request = Request({"type": "http", "method": "POST", "client": ("test", 1)})
+    payload = {"userId": "customer", "toAccount": "DST", "amount": 1}
+
+    def save_incident(account, event):
+        assert account == {"accountId": "SRC", "eventId": 1}
+        assert event["details"]["transactionCreated"] is False
+        source["transfer_review_event_id"] = event["event_id"]
+        store.get_audit_event.side_effect = {1: checkpoint, 3: event}.get
+
+    store.save_transfer_incident.side_effect = save_incident
+    with pytest.raises(HTTPException, match="BALANCE_CHECKPOINT_INVALID"):
+        main.transfer(payload, request, "Bearer test", "unique-incident-test-key")
+    assert "transfer_review_event_id" not in target
+    source["balance"] = 100
+    with pytest.raises(HTTPException, match="ACCOUNT_REVIEW_REQUIRED"):
+        main.transfer(payload, request, "Bearer test", "unique-incident-test-key")
+    store.transfer_atomic.assert_not_called()
+
+    auditor = {"user_id": "auditor", "role": "AUDITOR", "wallet_address": "test"}
+    monkeypatch.setattr(main, "get_current_user", lambda _: auditor)
+    review_request = Request({"type": "http", "method": "GET"})
+    preview = main.reconcile_transfer_incident(3, review_request, authorization="Bearer test")
+    assert preview == {"accountId": "SRC", "currentBalance": 100, "verifiedBalance": 100, "checkpointId": 1}
+    approval = {**preview, "reason": "Reconciled against the verified checkpoint"}
+    with pytest.raises(HTTPException) as denied:
+        main.reconcile_transfer_incident(3, request, approval, "Bearer test")
+    assert denied.value.status_code == 403
+
+    admin = {"user_id": "admin", "role": "ADMIN", "wallet_address": "test"}
+    monkeypatch.setattr(main, "get_current_user", lambda _: admin)
+    monkeypatch.setattr(main, "verify_wallet_role", MagicMock())
+    store.reserve_id.return_value = 4
+
+    def restore(account, proof, event, validate):
+        assert proof["dataHash"] == checkpoint["data_hash"]
+        assert event["details"]["blockedEventId"] == 3
+        assert event["details"]["kind"] == "BALANCE_RESTORED"
+        account["transfer_review_event_id"] = None
+
+    store.restore_transfer_account.side_effect = restore
+    result = main.reconcile_transfer_incident(3, request, approval, "Bearer test")
+    assert result["audit"]["eventId"] == 4
+    monkeypatch.setattr(main, "get_current_user", lambda _: {"user_id": "customer", "role": "CUSTOMER"})
+    main.transfer(payload, request, "Bearer test", "unique-incident-test-key")
+    store.transfer_atomic.assert_called_once()
+
+
 def test_verify_does_not_trust_removed_tx_metadata(evidence):
     _, _, row, _, _ = evidence
     row["blockchain_tx_hash"] = None

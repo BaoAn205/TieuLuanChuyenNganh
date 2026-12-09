@@ -120,6 +120,45 @@ def establish_checkpoint(expected_account, event):
     apply(database.transaction())
 
 
+def save_transfer_incident(account, event):
+    database = client()
+    account_ref = database.collection("accounts").document(account["accountId"])
+    event_ref = database.collection("audit_events").document(str(event["event_id"]))
+
+    @transactional
+    def apply(tx):
+        current = account_ref.get(transaction=tx).to_dict()
+        tx.create(event_ref, event)
+        if (current and current.get("balance_audit_event_id") == account["eventId"]
+                and current.get("transfer_review_event_id") is None):
+            tx.update(account_ref, {"transfer_review_event_id": event["event_id"]})
+
+    apply(database.transaction())
+
+
+def restore_transfer_account(account, checkpoint, event, validate_checkpoint):
+    database = client()
+    account_ref = database.collection("accounts").document(account["account_id"])
+    audit_collection = database.collection("audit_events")
+    checkpoint_ref = audit_collection.document(str(checkpoint["eventId"]))
+
+    @transactional
+    def apply(tx):
+        current = account_ref.get(transaction=tx).to_dict()
+        row = checkpoint_ref.get(transaction=tx).to_dict()
+        if (not current or current.get("transfer_review_event_id") != account["transfer_review_event_id"]
+                or current.get("balance_audit_event_id") != checkpoint["eventId"]
+                or current.get("balance") != account.get("balance")
+                or current.get("audited_balance") != account.get("audited_balance")
+                or not row or validate_checkpoint(row)["dataHash"] != checkpoint["dataHash"]):
+            raise ValueError("Account or checkpoint changed during review")
+        balance = event["details"]["balanceSnapshots"][0]["after"]
+        tx.create(audit_collection.document(str(event["event_id"])), event)
+        tx.update(account_ref, {"balance": balance, "audited_balance": balance, "transfer_review_event_id": None})
+
+    apply(database.transaction())
+
+
 def get_session(token: str) -> dict[str, Any] | None:
     snapshot = client().collection("sessions").document(token).get()
     if not snapshot.exists:
@@ -319,6 +358,8 @@ def transfer_atomic(
             raise ValueError("Tài khoản nguồn hoặc đích không tồn tại")
         source = source_snapshot.to_dict() or {}
         target = target_snapshot.to_dict() or {}
+        if any(account.get("transfer_review_event_id") is not None for account in (source, target)):
+            raise ValueError("ACCOUNT_REVIEW_REQUIRED: an Admin must reconcile the account")
         source_balance = float(source.get("balance", 0))
         target_balance = float(target.get("balance", 0))
         if source_balance != expected_source_balance or target_balance != expected_target_balance:
