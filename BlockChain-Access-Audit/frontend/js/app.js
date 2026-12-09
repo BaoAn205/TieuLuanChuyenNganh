@@ -108,39 +108,6 @@ async function lookupRecipient() {
   }
 }
 
-async function loadAdminLogs() {
-  const body = $('#adminEvents');
-  try {
-    const result = await callApi('/api/audit/logs');
-    const logs = result.logs || result.events || [];
-    $('#adminEventCount').textContent = logs.length;
-    body.innerHTML = logs.length
-      ? logs.map((event) => `
-          <tr>
-            <td>#${event.eventId}</td>
-            <td>${escapeHtml(event.userId)}<small>${escapeHtml(event.role)}</small></td>
-            <td>${escapeHtml(event.action)}</td>
-            <td>${escapeHtml(event.resource)}</td>
-            <td>${escapeHtml(event.result)}${event.details?.reasonCode ? `<small>${escapeHtml(event.details.reasonCode)}</small>` : ''}</td>
-            <td>${event.blockchainTxHash ? `<code title="${escapeHtml(event.blockchainTxHash)}">${escapeHtml(event.blockchainTxHash.slice(0, 12))}…</code><small>Block ${escapeHtml(event.blockchainBlockNumber)} · log ${escapeHtml(event.blockchainLogIndex)}</small>` : 'Not recorded'}</td>
-            <td><button class="verify-button" type="button" data-event-id="${event.eventId}">Verify</button><button class="verify-button" type="button" data-detail-id="${event.eventId}">Details</button></td>
-          </tr>
-        `).join('')
-      : '<tr><td colspan="7">No audit events recorded.</td></tr>';
-    $('#adminStatus').textContent = 'Audit activity loaded.';
-    $('#adminStatus').className = 'status success';
-    body.querySelectorAll('[data-event-id]').forEach((button) => {
-      button.addEventListener('click', () => verifyEvent(button.dataset.eventId, button));
-    });
-    body.querySelectorAll('[data-detail-id]').forEach((button) => {
-      button.addEventListener('click', () => showAuditDetail(button.dataset.detailId));
-    });
-  } catch (error) {
-    $('#adminStatus').textContent = error.message;
-    $('#adminStatus').className = 'status error';
-  }
-}
-
 function renderCustomerAuditTable() {
   const body = $('#customerAuditEvents');
   const total = customerAuditEventsList.length;
@@ -219,7 +186,7 @@ async function showAuditDetail(eventId) {
     }
     $('#eventDetailDialog').showModal();
   } catch (error) {
-    status(error.message, 'error', currentUser.role === 'CUSTOMER' ? '#customerAuditStatus' : '#adminStatus');
+    status(error.message, 'error', '#customerAuditStatus');
   }
 }
 
@@ -236,7 +203,6 @@ async function activateSession(user, walletAddress) {
     $('#adminName').textContent = currentUser.full_name;
     $('#greetingKicker').textContent = 'Administrator workspace';
     $('#pageTitle').textContent = 'Audit operations';
-    await loadAdminLogs();
   } else {
     $('#adminNav').hidden = true;
     $('#customerNav').hidden = false;
@@ -251,27 +217,6 @@ async function activateSession(user, walletAddress) {
     await refresh();
     await lookupRecipient();
     await loadCustomerAudit();
-  }
-}
-
-async function verifyEvent(eventId, button) {
-  button.disabled = true;
-  button.textContent = 'Checking...';
-  try {
-    const result = await callApi('/api/verify-integrity', {
-      method: 'POST',
-      body: JSON.stringify({ eventId: Number(eventId) }),
-    });
-    button.textContent = result.integrityStatus === 'PENDING' ? 'Pending' : result.verified ? (result.onChainVerified === true ? 'On-chain match' : 'Local only') : 'Mismatch';
-    button.className = `verify-button ${result.verified && result.onChainVerified === true ? 'verified' : !result.verified ? 'invalid' : ''}`;
-    button.disabled = false;
-    $('#adminStatus').textContent = result.message;
-    $('#adminStatus').className = `status ${!result.verified ? 'error' : result.onChainVerified === true ? 'success' : ''}`;
-  } catch (error) {
-    button.disabled = false;
-    button.textContent = 'Retry';
-    $('#adminStatus').textContent = error.message;
-    $('#adminStatus').className = 'status error';
   }
 }
 
@@ -428,7 +373,6 @@ $('#confirmTransfer').addEventListener('click', async () => {
   }
 });
 
-$('#refreshAdminLogs').addEventListener('click', loadAdminLogs);
 
 $('#createCustomerForm').addEventListener('submit', async (event) => {
   event.preventDefault();
