@@ -843,14 +843,14 @@ def login(payload: dict[str, Any], request: Request) -> dict[str, Any]:
             "SELECT user_id, full_name, role, password, wallet_address FROM users WHERE user_id = ?",
             (payload.get("userId"),),
         ).fetchone()
-    if user is None or not verify_password(payload.get("password", ""), user["password"]):
+    def record_login_failure(reason: str) -> None:
         attempted_user_id = str(payload.get("userId") or "").strip()[:128]
         event_user_id = str(user["user_id"]) if user is not None else "unauthenticated"
         event_role = user["role"] if user is not None and user["role"] in ROLES else "ANONYMOUS"
         try:
             add_event(
                 connection, event_user_id, "LOGIN", "banking-session", "FAILURE",
-                {"reason": "INVALID_CREDENTIALS", "attemptedUserId": attempted_user_id},
+                {"reason": reason, "attemptedUserId": attempted_user_id},
                 request_ip(request), role_override=event_role, record_blockchain=False,
             )
             if connection is not None:
@@ -858,11 +858,12 @@ def login(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         finally:
             if connection is not None:
                 connection.close()
+    if user is None or not verify_password(payload.get("password", ""), user["password"]):
+        record_login_failure("INVALID_CREDENTIALS")
         raise HTTPException(401, "Thông tin đăng nhập không đúng")
     wallet_address = str(payload.get("walletAddress", ""))
     if not user["wallet_address"] or wallet_address.lower() != user["wallet_address"].lower():
-        if connection is not None:
-            connection.close()
+        record_login_failure("WALLET_MISMATCH")
         raise HTTPException(403, "Connected wallet is not assigned to this user")
     try:
         verify_wallet_role(wallet_address, user["role"])
