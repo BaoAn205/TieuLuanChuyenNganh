@@ -4,9 +4,9 @@ Prototype web banking mô phỏng để kiểm soát truy cập, truy vết Audi
 
 Không kết nối ngân hàng/thanh toán thật, không xử lý tiền thật. Ganache và SQLite chỉ được dùng bởi bộ integration test; không cần chạy chúng để sử dụng bản web đã triển khai.
 
-## Trạng thái triển khai
+## Cấu hình tham chiếu
 
-| Thành phần | Môi trường hiện tại |
+| Thành phần | Giá trị tham chiếu |
 | --- | --- |
 | Frontend | [Firebase Hosting](https://tieuluanchuyennganh-551bf.web.app) |
 | API URL frontend đang cấu hình | `https://tieuluanchuyennganh-yyri.onrender.com` trong `frontend/js/config.js` |
@@ -15,7 +15,7 @@ Không kết nối ngân hàng/thanh toán thật, không xử lý tiền thật
 | RPC endpoint cấu hình | `https://ethereum-sepolia-rpc.publicnode.com` |
 | Smart contract | [`0xFf01dc0882f66fdb510b78f713460daE88Dd4b07`](https://sepolia.etherscan.io/address/0xFf01dc0882f66fdb510b78f713460daE88Dd4b07) |
 
-Ảnh cấu hình được cung cấp cho thấy một service Railway có các biến môi trường backend, trong khi frontend hiện vẫn gọi URL Render ở trên. Nếu backend đang chạy trên Railway, cập nhật `API_BASE_URL` trong `frontend/js/config.js` thành domain public của service Railway rồi deploy lại Firebase Hosting; không suy ra domain Railway từ trang biến môi trường.
+Nếu đổi địa chỉ API, cập nhật `API_BASE_URL` và triển khai lại Hosting.
 
 ## Chức năng chính
 
@@ -43,6 +43,8 @@ Browser + MetaMask
 Firestore client rules chặn truy cập trực tiếp từ trình duyệt; backend dùng Firebase Admin SDK để truy cập dữ liệu. Giao diện đăng nhập hiện gửi user ID, mật khẩu và địa chỉ ví tới API; API xác thực session của ứng dụng và kiểm tra role của ví trên contract khi bật blockchain.
 
 ## Chạy backend local
+
+Chạy các ví dụ từ thư mục gốc repository trong terminal riêng. Dùng Firebase project, contract và signer riêng cho môi trường thử nghiệm. Không chạy thêm worker dùng chung signer với Render.
 
 Yêu cầu Python 3.13+ và Node.js/npm (Node/npm cần cho integration tests). Cần có Firebase service-account JSON hoặc Application Default Credentials truy cập được Firestore. Giữ credential bên ngoài repository.
 
@@ -87,10 +89,11 @@ Sau khi cài Firebase CLI và đăng nhập bằng tài khoản có quyền trê
 
 ```powershell
 cd BlockChain-Access-Audit
+firebase deploy --only firestore:indexes --project tieuluanchuyennganh-551bf
 firebase deploy --only hosting --project tieuluanchuyennganh-551bf
 ```
 
-Firebase Web config trong `frontend/js/firebase-config.js` là client configuration, không thay thế service-account credential. Không đặt private key blockchain hoặc JSON service account trong thư mục frontend.
+Không đặt private key blockchain hoặc JSON service account trong thư mục frontend.
 
 ## Backend hosting và biến môi trường
 
@@ -108,7 +111,7 @@ Firebase Web config trong `frontend/js/firebase-config.js` là client configurat
 | `FORWARDED_ALLOW_IPS` | Proxy IPs được Uvicorn tin cậy; đặt `*` khi service chỉ nhận request qua Render proxy |
 | `PORT` | Port do hosting platform cấp |
 
-Trong deployment Railway, lưu khóa và service-account file dưới dạng secret/service secret file. Giá trị `GOOGLE_APPLICATION_CREDENTIALS` phải trỏ tới file JSON được mount; không đặt nội dung JSON nhạy cảm trong repository. Tên biến `FIREBASE_PROJECT_ID` cũng được Firestore helper hỗ trợ nếu không đặt `GOOGLE_CLOUD_PROJECT`.
+Trên Render, lưu khóa và service-account file dưới dạng secret/service secret file. Giá trị `GOOGLE_APPLICATION_CREDENTIALS` phải trỏ tới file JSON được mount; không đặt nội dung JSON nhạy cảm trong repository. Tên biến `FIREBASE_PROJECT_ID` cũng được Firestore helper hỗ trợ nếu không đặt `GOOGLE_CLOUD_PROJECT`.
 
 Các transaction blockchain dùng chung một backend signer và được tuần tự hóa trong từng process. Không chạy nhiều deployment/replica độc lập cùng ký bằng một private key; nếu API trả `503` về pending nonce, kiểm tra giao dịch pending của signer trên Sepolia, chỉ retry sau khi giao dịch được xác nhận hoặc xử lý, và kiểm tra không còn backend khác dùng cùng signer.
 
@@ -151,24 +154,7 @@ cd BlockChain-Access-Audit\backend
 
 Xác minh lại event trong Audit Dashboard; hash không khớp sẽ được báo mismatch. Không chạy lệnh này trên dữ liệu cần giữ nguyên.
 
-<<<<<<< HEAD
-### 7. Demo xuyên suốt: phân quyền, truy vết IP và xác minh dữ liệu
-
-Mở [Attack demo scenarios](docs/attack-demos.md), mục **Kịch bản demo xuyên suốt** để diễn tập:
-
-1. Customer tạo/chọn một giao dịch demo; Auditor/Admin xem được audit log còn Customer chỉ xem được log của mình.
-2. Gửi nhiều lần đăng nhập sai tới API. Mỗi lần trả `401`, không tạo session, nhưng ghi `LOGIN / FAILURE` cùng IP và user ID bị thử; không ghi mật khẩu và không đưa lần thử chưa xác thực lên blockchain.
-3. SOC lọc `LOGIN` theo IP để rà các lần thử, rồi xem event giao dịch và Verify.
-4. Thay đổi có chủ đích một trường trong event Firestore demo để thấy `MISMATCH`: dữ liệu hiện tại không còn khớp snapshot hash đã neo. Mismatch là tín hiệu cần điều tra, không tự xác định người sửa hay dữ liệu nào đúng.
-
-Kịch bản đầy đủ giải thích mục đích của việc Verify và có các bước khôi phục dữ liệu demo.
-
-### 8. Các demo attack an toàn
-
-Xem [Attack demo scenarios](docs/attack-demos.md) để chạy các kịch bản kiểm tra truy cập trái phép, giả mạo giao dịch/replay và can thiệp dữ liệu audit. Chỉ chạy trên Ganache và tài khoản demo; hướng dẫn ghi rõ kết quả mong đợi và cách khôi phục dữ liệu.
-=======
-Các kịch bản tấn công được giới hạn trên API local trong [attack-demos.md](docs/attack-demos.md); không chạy các lệnh đó với dữ liệu hoặc dịch vụ production.
->>>>>>> ecbdb899737b5bdc54e294ccd624f3f64ac8043e
+Xem [kịch bản kiểm thử và khôi phục](docs/attack-demos.md).
 
 ## Tài liệu
 

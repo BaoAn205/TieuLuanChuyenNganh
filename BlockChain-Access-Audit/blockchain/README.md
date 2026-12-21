@@ -8,7 +8,7 @@ Module này chứa Solidity contract, Hardhat configuration, scripts và unit te
 | --- | --- |
 | Mạng | Ethereum Sepolia |
 | Chain ID | `11155111` (`0xaa36a7`) |
-| RPC endpoint cấu hình frontend/backend | `https://ethereum-sepolia-rpc.publicnode.com` |
+| RPC frontend (backend đặt riêng qua `BLOCKCHAIN_RPC_URL`) | `https://ethereum-sepolia-rpc.publicnode.com` |
 | Contract | [`0xFf01dc0882f66fdb510b78f713460daE88Dd4b07`](https://sepolia.etherscan.io/address/0xFf01dc0882f66fdb510b78f713460daE88Dd4b07) |
 | Solidity compiler | `0.8.34` |
 
@@ -20,7 +20,7 @@ Module này chứa Solidity contract, Hardhat configuration, scripts và unit te
 | ---: | --- | --- |
 | 0 | `NONE` | Không có quyền |
 | 1 | `ADMIN` | Cấp/thu hồi role; đọc, xác minh và ghi audit |
-| 2 | `STAFF` | Đọc và ghi audit |
+| 2 | `STAFF` | Đọc, xác minh và ghi audit |
 | 3 | `AUDITOR` | Đọc và xác minh audit |
 | 4 | `CUSTOMER` | Xác minh audit và đọc audit gắn với user ID hash của mình |
 
@@ -58,9 +58,9 @@ Backend integration tests tạo một Ganache local ephemeral và deploy contrac
 
 Không deploy lại chỉ để chạy ứng dụng. Redeploy tạo địa chỉ contract mới; khi đó cần cập nhật đồng bộ `BLOCKCHAIN_CONTRACT_ADDRESS` trong backend service, frontend/docs nếu cần, và cấp lại các role trên deployment mới.
 
-`hardhat.config.ts` có network Sepolia, còn `scripts/deploy.ts` là script deploy. Chỉ tài khoản có quyền deploy và Sepolia test ETH mới thực hiện được. Tuyệt đối không đưa private key vào source control; dùng cơ chế quản lý secret phù hợp cho Hardhat và deployer.
+`hardhat.config.ts` có network Sepolia, còn `scripts/deploy.ts` là script deploy. Hardhat đọc `SEPOLIA_RPC_URL` và `SEPOLIA_PRIVATE_KEY`. Dùng ví thử nghiệm có SepoliaETH. Ví triển khai nhận role ADMIN. Tuyệt đối không đưa private key vào source control; dùng cơ chế quản lý secret phù hợp cho Hardhat và deployer.
 
-Script `scripts/grant-customer-role.ts` cần được chạy với network/signers đúng. Kiểm tra cấu hình target trước khi gửi transaction; với ứng dụng hiện tại, customer tạo từ Admin workspace được backend signer cấp role tự động khi bật blockchain.
+Script `scripts/grant-customer-role.ts` đọc `CUSTOMER_WALLET_ADDRESS`, `CUSTOMER_USER_ID` và `BLOCKCHAIN_CONTRACT_ADDRESS`. Kiểm tra cấu hình target trước khi gửi transaction; với ứng dụng hiện tại, customer tạo từ Admin workspace được backend signer cấp role tự động khi bật blockchain.
 
 ## Tham chiếu
 

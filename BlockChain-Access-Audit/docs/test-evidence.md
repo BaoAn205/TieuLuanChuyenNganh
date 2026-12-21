@@ -1,8 +1,23 @@
-# Phase 1 Test Evidence
+# Kết quả kiểm thử
+
+## Lần chạy cục bộ trên mã nguồn backup2 (9db4f5e)
+
+| Thư mục | Lệnh PowerShell | Kết quả |
+| --- | --- | --- |
+| `blockchain` | `npm.cmd test` | 15 bài Hardhat đạt |
+| `backend` | `.\.venv-firestore\Scripts\python.exe -m pytest -p no:cacheprovider tests -q --tb=short` | 77 bài đạt, 6 cảnh báo |
+
+Bộ backend gồm 10 bài tích hợp dùng SQLite tạm và Ganache. Các bài kiểm thử cục bộ không xác nhận trạng thái của Render, Firestore hay Sepolia. Xem [kịch bản thủ công](attack-demos.md) để đối chiếu trên môi trường demo.
+
+## Kết quả lịch sử
+
+Các số liệu dưới đây thuộc những phiên bản trước, không cộng vào kết quả trên.
+
+### Phase 1 Test Evidence
 
 Evidence captured from the local workspace on 2026-10-06. Automated results are from isolated Ganache instances created by the integration fixture.
 
-## Automated checks
+### Automated checks
 
 | Check | Command | Result |
 | --- | --- | --- |
@@ -13,15 +28,7 @@ Evidence captured from the local workspace on 2026-10-06. Automated results are 
 
 Integration scenarios cover login and wallet-role checks, invalid password without session creation, transfer/audit storage, transaction/block/log-index mapping, receipt event linkage, log filters, customer-only logs/detail isolation, logout/session expiry, and hash match/mismatch after SQLite tampering.
 
-## Manual evidence still to capture
-
-The automated browser UI check confirmed the filter controls load at mobile width without horizontal overflow. A headed MetaMask approval and a full visual demo recording have not been captured yet. Before final presentation, capture:
-
-1. MetaMask connected to Ganache Local (chain ID `31337`) and Customer/Admin login.
-2. An Audit Dashboard row showing tx hash, block number, and log index; verify result MATCH.
-3. The same event after running `backend/tamper_data.py`; verify result MISMATCH.
-4. Customer access denied for another user's audit detail, while their own audit remains available.
-# Verification run: 2026-12-05
+### Verification run: 2026-12-05
 
 `backend/.venv/Scripts/python.exe -m pytest tests -q --tb=short`: **73 passed**.
 63 isolated tests use mock Firestore/RPC; 10 integration tests deploy the actual
@@ -44,4 +51,3 @@ does not imply the underlying transfer succeeded.
 
 Live demonstration and recovery instructions: [attack-demos.md](attack-demos.md),
 section "Demo checkpoint đối chiếu blockchain trên bản đã host".
-

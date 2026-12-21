@@ -13,12 +13,12 @@ bị chặn và response có `X-Audit-Recorded:false`; không giả vờ đã l�
 Giao diện hiển thị mã event từ `X-Audit-Event-Id` và có filter `Result=BLOCKED`.
 Filter vẫn áp dụng theo từng trang audit; dùng Load older audit events khi cần.
 
-Trong chế độ Firestore, API lưu audit với `blockchain_status=pending` trước khi
+Trong chế độ Firestore có bật blockchain, API lưu các event cần neo với `blockchain_status=pending` trước khi
 trả response. Worker kiểm tra event đến hạn sau 10 giây khi rảnh. Trong tối đa
 25 event đến hạn, worker ưu tiên checkpoint chuyển khoản và baseline, theo ID
 tăng dần trong từng nhóm, rồi xử lý tối đa 5 event mỗi lô. Lô đầy xử lý thành
 công được nối tiếp ngay;
-khi RPC lỗi, thời gian retry tăng dần đến tối đa một giờ. Cần deploy
+khi RPC lỗi, thời gian retry tăng dần đến tối đa 600 giây. Cần deploy
 `firestore.indexes.json` để tạo index `blockchain_status + anchor_due_at`.
 Worker chỉ đọc các event pending đến hạn, không quét toàn bộ collection.
 
@@ -26,7 +26,7 @@ Chạy một process/replica backend cho mỗi signer. Nếu hosting ngủ, work
 tục sau khi backend thức dậy. Tx hash được lưu ngay sau broadcast để tiếp tục
 chờ receipt sau restart. Event off-chain cũ không tự được thêm vào hàng đợi.
 
-`LOCAL MATCH` chỉ xác nhận kiểm tra dữ liệu local; chưa có xác minh on-chain.
+`LOCAL_ONLY` chỉ xác nhận kiểm tra dữ liệu local; chưa có xác minh on-chain.
 Sau khi worker ghi nhận receipt, refresh danh sách rồi Verify lại để kiểm tra
 blockchain. Login vẫn kiểm tra role bằng RPC; thay đổi này chỉ bỏ việc chờ gửi
 audit transaction trong request. Firestore vẫn cần hoạt động.
@@ -47,6 +47,8 @@ Tài khoản mới có event `ADMIN_ACCESS / BALANCE_BASELINE` do Admin phê duy
 được đối soát; Admin dùng form **Approve a balance baseline** để nhập số dư đã
 xác nhận và lý do. API không tự sửa số dư, không tự tin số dư Firestore. Đây là
 một quyết định của Admin được ghi audit, không chứng minh lịch sử cũ đúng.
+
+Khi tài khoản có `transfer_review_event_id`, duyệt baseline không xóa hạn chế. Xem [quy trình xử lý sự cố](../docs/attack-demos.md) để khôi phục từ checkpoint đã xác minh.
 
 Worker kiểm tra chữ ký HMAC của outbox trước khi neo, nên sửa event và tính lại
 hash khi đang pending không đủ để hợp thức hóa dữ liệu. Có thể đặt
@@ -87,7 +89,7 @@ Firestore security rules trong `firestore.rules` từ chối truy cập client t
 
 ### Đăng nhập đang dùng
 
-Entry point `app.main` xác thực user ID/mật khẩu trên API, lưu mật khẩu dạng PBKDF2-SHA256 hash trong profile Firestore và cấp bearer session token. Khi blockchain được bật, API còn đối chiếu ví được gán với role trên contract.
+Entry point `app.main` xác thực user ID/mật khẩu trên API, lưu mật khẩu dạng PBKDF2-SHA256 hash trong profile Firestore và cấp bearer session token. Sai thông tin đăng nhập trả 401 (`INVALID_CREDENTIALS`). Đúng mật khẩu nhưng sai địa chỉ ví trả 403 (`WALLET_MISMATCH`). Cả hai ghi `LOGIN/FAILURE` off-chain. Khi blockchain được bật, API còn đối chiếu ví được gán với role trên contract.
 
 Repository có `firebase_main.py` và các Firebase Auth helper, nhưng Dockerfile hiện không khởi chạy `firebase_main:app`; frontend đang gọi `/api/login` với user ID, password và wallet. Không cấu hình hoặc mô tả Firebase Auth là luồng đăng nhập đang chạy nếu chưa chuyển entrypoint và frontend sang luồng đó.
 
@@ -116,7 +118,7 @@ Local health check: `http://127.0.0.1:8000/health`; FastAPI OpenAPI UI: `http://
 
 ## Biến môi trường khi deploy
 
-Ảnh cấu hình cho thấy các biến sau trong service Railway. Đặt chúng trong trang quản lý secrets/environment của backend, không trong frontend:
+Đặt chúng trong trang quản lý secrets/environment của backend, không trong frontend:
 
 | Biến | Giá trị / mục đích |
 | --- | --- |
@@ -130,7 +132,7 @@ Local health check: `http://127.0.0.1:8000/health`; FastAPI OpenAPI UI: `http://
 | `FORWARDED_ALLOW_IPS` | Danh sách proxy IP Uvicorn tin cậy; đặt `*` trên Render nếu backend chỉ nhận request qua Render proxy |
 | `PORT` | Port do hosting platform cấp; Dockerfile đọc biến này |
 
-Nếu dùng Railway secret file, cấu hình `GOOGLE_APPLICATION_CREDENTIALS` thành path mount của file. Không dán nội dung service-account JSON vào Git, README, ticket hay frontend. Không dùng private key có tài sản thật làm backend signer.
+Nếu dùng secret file trên Render, cấu hình `GOOGLE_APPLICATION_CREDENTIALS` thành path mount của file. Không dán nội dung service-account JSON vào Git, README, ticket hay frontend. Không dùng private key có tài sản thật làm backend signer.
 
 Trên Render, thêm `FORWARDED_ALLOW_IPS=*` trong Environment rồi redeploy để Uvicorn tin header `X-Forwarded-For` do Render proxy chuyển tiếp. Chỉ dùng `*` khi mọi request đều đi qua proxy của hosting; không tự đọc forwarded header chưa được proxy tin cậy xác nhận.
 
@@ -142,7 +144,7 @@ Frontend lấy API URL từ `frontend/js/config.js`. Giá trị hiện tại là
 https://tieuluanchuyennganh-yyri.onrender.com
 ```
 
-Ảnh Railway chỉ thể hiện environment variables, không cho biết public domain của API. Nếu Railway mới là backend đang hoạt động, cập nhật `API_BASE_URL` thành domain public Railway rồi deploy lại Firebase Hosting. Đặt `CORS_ORIGINS` chứa ít nhất các domain Firebase Hosting:
+Đặt `CORS_ORIGINS` chứa ít nhất các domain Firebase Hosting:
 
 ```text
 https://tieuluanchuyennganh-551bf.web.app,https://tieuluanchuyennganh-551bf.firebaseapp.com
@@ -167,10 +169,10 @@ Backend không tự tạo tài khoản ADMIN. Tạo `users/{user_id}` trong Fire
 Tạo password hash bằng hàm `hash_password` của API, ví dụ từ thư mục `backend`:
 
 ```powershell
-.\.venv-firestore\Scripts\python.exe -c "from app.main import hash_password; print(hash_password('replace-with-a-strong-password'))"
+.\.venv-firestore\Scripts\python.exe -c "from getpass import getpass; from app.main import hash_password; print(hash_password(getpass()))"
 ```
 
-Thay chuỗi minh họa bằng mật khẩu mạnh và không chia sẻ kết quả hash/password. Địa chỉ ví phải có role ADMIN trên contract. Sau khi đăng nhập, ADMIN có thể tạo customer/account từ giao diện; API hash mật khẩu và cấp role CUSTOMER khi blockchain được bật.
+Nhập mật khẩu mạnh khi được hỏi và không chia sẻ kết quả hash/password. Địa chỉ ví phải có role ADMIN trên contract. Sau khi đăng nhập, ADMIN có thể tạo customer/account từ giao diện; API hash mật khẩu và cấp role CUSTOMER khi blockchain được bật.
 
 `provision_firebase_user.py` là helper cho luồng Firebase Auth khác, không tạo trường password mà `app.main` hiện yêu cầu. Không dùng script đó để bootstrap tài khoản cho entrypoint hiện tại.
 

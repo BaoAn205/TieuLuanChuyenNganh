@@ -11,6 +11,7 @@ Mã nguồn tiểu luận **Ứng dụng Blockchain trong kiểm soát truy cậ
 - [Smart contract, Sepolia và kiểm thử Hardhat](BlockChain-Access-Audit/blockchain/README.md)
 - [Tài liệu kiến trúc](BlockChain-Access-Audit/docs/architecture.md)
 - [API reference](BlockChain-Access-Audit/docs/api.md)
+- [Kịch bản kiểm thử và khôi phục](BlockChain-Access-Audit/docs/attack-demos.md)
 - [Bằng chứng kiểm thử](BlockChain-Access-Audit/docs/test-evidence.md)
 
 ## Công nghệ chính
